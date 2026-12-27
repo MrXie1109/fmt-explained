@@ -3,63 +3,63 @@
 
 @font-face {
   font-family: "WenKai Mono";
-  src: url("https://github.com/MrXie1109/fmt-explained/releases/download/1e/LXGWWenKaiMono-Light.ttf") format("truetype");
+  src: url("../fonts/LXGWWenKaiMono-Light.ttf") format("truetype");
   font-weight: 300;
   font-style: normal;
   font-display: block;
 }
 @font-face {
   font-family: "WenKai Mono";
-  src: url("https://github.com/MrXie1109/fmt-explained/releases/download/1e/LXGWWenKaiMono-Regular.ttf") format("truetype");
+  src: url("../fonts/LXGWWenKaiMono-Regular.ttf") format("truetype");
   font-weight: 400;
   font-style: normal;
   font-display: block;
 }
 @font-face {
   font-family: "WenKai Mono";
-  src: url("https://github.com/MrXie1109/fmt-explained/releases/download/1e/LXGWWenKaiMono-Medium.ttf") format("truetype");
+  src: url("../fonts/LXGWWenKaiMono-Medium.ttf") format("truetype");
   font-weight: 500;
   font-style: normal;
   font-display: block;
 }
 @font-face {
   font-family: "JetBrains Mono";
-  src: url("https://github.com/MrXie1109/fmt-explained/releases/download/1e/JetBrainsMono-Regular.ttf") format("truetype");
+  src: url("../fonts/JetBrainsMono-Regular.ttf") format("truetype");
   font-weight: 400;
   font-style: normal;
   font-display: block;
 }
 @font-face {
   font-family: "JetBrains Mono";
-  src: url("https://github.com/MrXie1109/fmt-explained/releases/download/1e/JetBrainsMono-Italic.ttf") format("truetype");
+  src: url("../fonts/JetBrainsMono-Italic.ttf") format("truetype");
   font-weight: 400;
   font-style: italic;
   font-display: block;
 }
 @font-face {
   font-family: "JetBrains Mono";
-  src: url("https://github.com/MrXie1109/fmt-explained/releases/download/1e/JetBrainsMono-Medium.ttf") format("truetype");
+  src: url("../fonts/JetBrainsMono-Medium.ttf") format("truetype");
   font-weight: 500;
   font-style: normal;
   font-display: block;
 }
 @font-face {
   font-family: "JetBrains Mono";
-  src: url("https://github.com/MrXie1109/fmt-explained/releases/download/1e/JetBrainsMono-Bold.ttf") format("truetype");
+  src: url("../fonts/JetBrainsMono-Bold.ttf") format("truetype");
   font-weight: 700;
   font-style: normal;
   font-display: block;
 }
 @font-face {
   font-family: "JetBrains Mono";
-  src: url("https://github.com/MrXie1109/fmt-explained/releases/download/1e/JetBrainsMono-BoldItalic.ttf") format("truetype");
+  src: url("../fonts/JetBrainsMono-BoldItalic.ttf") format("truetype");
   font-weight: 700;
   font-style: italic;
   font-display: block;
 }
 @font-face {
   font-family: "JetBrains Mono";
-  src: url("https://github.com/MrXie1109/fmt-explained/releases/download/1e/JetBrainsMono-ExtraBold.ttf") format("truetype");
+  src: url("../fonts/JetBrainsMono-ExtraBold.ttf") format("truetype");
   font-weight: 800;
   font-style: normal;
   font-display: block;
