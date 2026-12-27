@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ch-28 · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter" data-chapter="ch-28" data-part="part-3"><span class="anchor" id="ch-28"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART III / CHAPTER 28</span></div><div class="chapter-number" aria-hidden="true">28</div><div class="chapter-heading"><div class="chapter-kicker">第 28 章</div><h1 class="chapter-title"><span class="title-text">编译期校验：consteval 的格式串</span></h1><p class="chapter-deck">用类型标签和函数指针表重做一遍编译期检查，再用编译失败测试证明它确实生效。</p></div><div class="objectives"><div class="objectives-label">本章目标 <span>OBJECTIVES</span></div><ul><li>实现 mini::format_string&lt;Args...&gt; 的 consteval 包装和 runtime() 转义</li><li>用类型表与解析函数表在编译期解析每组参数对应的规格</li><li>组织正反例测试，读懂由 consteval 检查产生的错误诊断</li></ul></div></header><div class="chapter-body"><p>如果格式串只在运行时检查，<code>mini::format(&quot;{:d}&quot;, &quot;text&quot;)</code> 的错误要到程序跑起来、抛出异常时才被看到。{fmt} 用 C++20 的 <code>consteval</code> 把 <code>parse_format_string</code> 的一部分搬进编译器；mini 也这样做，但检查器更小：它只需要一个类别数组、一个名字表和一个自定义 <code>parse</code> 的函数指针表。</p>
+<h2 id="sec-28-1-heading"><span class="anchor-inline" id="sec-28-1"></span><span class="secnum">28.1</span>format_string 的不可推导上下文</h2>
+<p>最初把 <code>format</code> 写成</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 28-1</span><span class="listing-caption">一个会导致推导失败或推导错位的签名</span><span class="listing-file">bad-deduction.cpp</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">Args</span><span class="o">&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="n">format</span><span class="p">(</span><span class="n">mini</span><span class="o">::</span><span class="n">format_string</span><span class="o">&lt;</span><span class="n">Args</span><span class="p">...</span><span class="o">&gt;</span><span class="w"> </span><span class="n">fmt</span><span class="p">,</span><span class="w"> </span><span class="n">Args</span><span class="o">&amp;&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">args</span><span class="p">);</span>
+</code></pre></figure>
+<p>如果在 mini 里 <code>format_string</code> 直接 <code>using format_string = basic_format_string&lt;Args...&gt;;</code>，编译器会把第一个实参也拿去推导 <code>Args</code>：字符串字面量是 <code>const char[N]</code>，推导出的 <code>Args</code> 可能变成一个数组类型，后面的 <code>T&amp;&amp;...</code> 就对不上了。{fmt} 的 <code>fstring&lt;T...&gt;</code> 使用嵌套类型 <code>t</code>，让第一个模板形参成为非推导上下文。mini 用同样的办法：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 28-2</span><span class="listing-caption">把别名藏进依赖类型</span><span class="listing-file">mini/fmt.hpp</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">Args</span><span class="o">&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="k">struct</span><span class="w"> </span><span class="nc">format_string_builder</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">using</span><span class="w"> </span><span class="n">type</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">basic_format_string</span><span class="o">&lt;</span><span class="n">Args</span><span class="p">...</span><span class="o">&gt;</span><span class="p">;</span>
+<span class="p">};</span>
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">Args</span><span class="o">&gt;</span>
+<span class="k">using</span><span class="w"> </span><span class="n">format_string</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">typename</span><span class="w"> </span><span class="nc">format_string_builder</span><span class="o">&lt;</span><span class="n">Args</span><span class="p">...</span><span class="o">&gt;::</span><span class="n">type</span><span class="p">;</span>
+</code></pre></figure>
+<p>这样 <code>mini::format(&quot;hello {}&quot;, &quot;world&quot;)</code> 的 <code>Args</code> 只由后面的实参包推导为 <code>{const char (&amp;)[6]}</code>（数组引用类型），第一个形参 <code>format_string&lt;Args...&gt;</code> 随之确定，编译器再尝试用字面量构造 <code>basic_format_string&lt;...&gt;</code>，触发它的 <code>consteval</code> 构造函数。</p>
+<p>若把运行期 <code>std::string</code> 传给第一个参数，构造函数没有可用的重载（只有字面量与 <code>runtime_format_string</code> 两条路），编译失败；想明确选择运行时路径必须写 <code>mini::runtime(pattern)</code>。</p>
+<h2 id="sec-28-2-heading"><span class="anchor-inline" id="sec-28-2"></span><span class="secnum">28.2</span>consteval 构造函数</h2>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 28-3</span><span class="listing-caption">检查发生在构造 fstring 的时候</span><span class="listing-file">mini/fmt.hpp</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">Args</span><span class="o">&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="k">struct</span><span class="w"> </span><span class="nc">basic_format_string</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">std</span><span class="o">::</span><span class="n">string_view</span><span class="w"> </span><span class="n">str</span><span class="p">;</span>
+
+<span class="w">  </span><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="n">std</span><span class="o">::</span><span class="kt">size_t</span><span class="w"> </span><span class="n">N</span><span class="o">&gt;</span>
+<span class="w">  </span><span class="k">consteval</span><span class="w"> </span><span class="n">basic_format_string</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="p">(</span><span class="o">&amp;</span><span class="n">s</span><span class="p">)[</span><span class="n">N</span><span class="p">])</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">str</span><span class="p">(</span><span class="n">s</span><span class="p">,</span><span class="w"> </span><span class="n">N</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="mi">1</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="n">validate_format_string</span><span class="o">&lt;</span><span class="n">Args</span><span class="p">...</span><span class="o">&gt;</span><span class="p">(</span><span class="n">str</span><span class="p">);</span>
+<span class="w">  </span><span class="p">}</span>
+
+<span class="w">  </span><span class="n">basic_format_string</span><span class="p">(</span><span class="n">runtime_format_string</span><span class="w"> </span><span class="n">r</span><span class="p">)</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">str</span><span class="p">(</span><span class="n">r</span><span class="p">.</span><span class="n">str</span><span class="p">)</span><span class="w"> </span><span class="p">{}</span>
+<span class="p">};</span>
+</code></pre></figure>
+<p>字面量构造函数的参数 <code>s</code> 是数组引用，<code>N - 1</code> 去掉末尾的终止符。构造函数是 <code>consteval</code> 的，调用点必须处于常量求值环境；编译器因此会在翻译阶段执行 <code>validate_format_string&lt;Args...&gt;</code>。</p>
+<p>后者是 <code>consteval void</code>，内部构造 <code>compile_checker&lt;Args...&gt;</code> 并运行 <code>validate_format_core</code>。</p>
+<p>如果格式串有错误，<code>report_error</code> 被调用；它不是 <code>constexpr</code>，于是整个常量求值失败，编译器报告“call to consteval function ... is not a constant expression”。</p>
+<p>这就是我们在第 6 章看到的 {fmt} 的做法，只是 mini 没有进一步包装成更友好的静态断言消息。</p>
+<p><code>runtime_format_string</code> 的构造函数不是 <code>consteval</code>，它被 <code>mini::runtime(s)</code> 使用。</p>
+<p><code>format</code> 与 <code>format_to</code> 还有接收 <code>runtime_format_string</code> 的重载，所以 <code>mini::format(mini::runtime(pattern), args...)</code> 会直接走运行期检查。</p>
+<p>注意 <code>format_string</code> 是带 <code>Args...</code> 的别名，调用时不能简单写 <code>mini::format_string fmt = pattern;</code>；需要一个具体的参数包，或使用 <code>auto</code> 并调用 <code>format</code> 的模板。</p>
+<h2 id="sec-28-3-heading"><span class="anchor-inline" id="sec-28-3"></span><span class="secnum">28.3</span>compile_checker 的三张表</h2>
+<p><code>compile_checker&lt;Args...&gt;</code> 与第 7 章 {fmt} 的 <code>format_string_checker</code> 有相同的三个职责，但实现更加直接：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 28-4</span><span class="listing-caption">检查器的成员</span><span class="listing-file">mini/fmt.hpp</span></figcaption><pre tabindex="0"><code><span class="n">std</span><span class="o">::</span><span class="n">array</span><span class="o">&lt;</span><span class="n">arg_kind</span><span class="p">,</span><span class="w"> </span><span class="n">ArrayN</span><span class="o">&gt;</span><span class="w"> </span><span class="n">kinds_</span><span class="p">{};</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="n">std</span><span class="o">::</span><span class="n">array</span><span class="o">&lt;</span><span class="n">name_entry</span><span class="p">,</span><span class="w"> </span><span class="n">ArrayN</span><span class="o">&gt;</span><span class="w"> </span><span class="n">names_</span><span class="p">{};</span>
+<span class="n">std</span><span class="o">::</span><span class="n">array</span><span class="o">&lt;</span><span class="k">const</span><span class="w"> </span><span class="kt">char</span><span class="o">*</span><span class="w"> </span><span class="p">(</span><span class="o">*</span><span class="p">)(</span><span class="n">parse_context</span><span class="o">&amp;</span><span class="p">),</span><span class="w"> </span><span class="n">ArrayN</span><span class="o">&gt;</span><span class="w"> </span><span class="n">parsers_</span><span class="p">{};</span>
+<span class="kt">int</span><span class="w"> </span><span class="n">next_auto_</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
+<span class="kt">bool</span><span class="w"> </span><span class="n">manual_</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">false</span><span class="p">;</span>
+</code></pre></figure>
+<p><code>kinds_</code> 由 <code>arg_kind_of&lt;Args&gt;()...</code> 填；<code>names_</code> 在 <code>init_names</code> 里按参数下标填写，只有 <code>static_named_arg</code> 会给出非空名字；<code>parsers_</code> 由 <code>parse_custom_for&lt;Args&gt;</code> 填。<code>ArrayN</code> 用 <code>N == 0 ? 1 : N</code>，避免空数组的零大小问题。构造发生在常量求值里，所以这些数组只是编译器解释 <code>parse_specs</code> 时的工作区，不会留下运行期开销。</p>
+<p>检查器需要同时承担“解析处理器”和 <code>parse_specs</code> 的 Provider 两个角色。<code>next_auto_id</code>、<code>check_index</code>、<code>check_name</code>、<code>kind_at</code> 的实现与 <code>runtime_provider</code> 几乎一一对应；<code>fail</code> 换成 <code>report_error</code>。Validator 主循环则与运行时 <code>vformat_to</code> 共享同样的语法脉络：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 28-5</span><span class="listing-caption">validate_format_core 的主循环（简化）</span><span class="listing-file">mini/fmt.hpp</span></figcaption><pre tabindex="0"><code><span class="k">while</span><span class="w"> </span><span class="p">(</span><span class="n">pos</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="n">fmt</span><span class="p">.</span><span class="n">size</span><span class="p">())</span><span class="w"> </span><span class="p">{</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">  </span><span class="k">const</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="n">c</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">fmt</span><span class="p">[</span><span class="n">pos</span><span class="o">++</span><span class="p">];</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">c</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="sc">'{'</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">fmt</span><span class="p">[</span><span class="n">pos</span><span class="p">]</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="sc">'{'</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="o">++</span><span class="n">pos</span><span class="p">;</span><span class="w"> </span><span class="k">continue</span><span class="p">;</span><span class="w"> </span><span class="p">}</span>
+<span class="w">    </span><span class="k">const</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">parse_arg_id</span><span class="p">(</span><span class="n">fmt</span><span class="p">,</span><span class="w"> </span><span class="n">pos</span><span class="p">,</span><span class="w"> </span><span class="n">p</span><span class="p">);</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">fmt</span><span class="p">[</span><span class="n">pos</span><span class="p">]</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="sc">':'</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="o">++</span><span class="n">pos</span><span class="p">;</span>
+<span class="w">      </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">p</span><span class="p">.</span><span class="n">kind_at</span><span class="p">(</span><span class="n">id</span><span class="p">)</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="n">arg_kind</span><span class="o">::</span><span class="n">custom</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="k">const</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="kt">size_t</span><span class="w"> </span><span class="n">end</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">find_field_end</span><span class="p">(</span><span class="n">fmt</span><span class="p">,</span><span class="w"> </span><span class="n">pos</span><span class="p">);</span>
+<span class="w">        </span><span class="n">p</span><span class="p">.</span><span class="n">validate_custom</span><span class="p">(</span><span class="n">id</span><span class="p">,</span><span class="w"> </span><span class="n">fmt</span><span class="p">.</span><span class="n">substr</span><span class="p">(</span><span class="n">pos</span><span class="p">,</span><span class="w"> </span><span class="n">end</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">pos</span><span class="p">));</span>
+<span class="w">        </span><span class="n">pos</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">end</span><span class="p">;</span>
+<span class="w">      </span><span class="p">}</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="n">format_specs</span><span class="w"> </span><span class="n">specs</span><span class="p">;</span>
+<span class="w">        </span><span class="n">parse_specs</span><span class="p">(</span><span class="n">fmt</span><span class="p">,</span><span class="w"> </span><span class="n">pos</span><span class="p">,</span><span class="w"> </span><span class="n">specs</span><span class="p">,</span><span class="w"> </span><span class="n">p</span><span class="p">.</span><span class="n">kind_at</span><span class="p">(</span><span class="n">id</span><span class="p">),</span><span class="w"> </span><span class="n">p</span><span class="p">);</span>
+<span class="w">      </span><span class="p">}</span>
+<span class="w">    </span><span class="p">}</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">p</span><span class="p">.</span><span class="n">kind_at</span><span class="p">(</span><span class="n">id</span><span class="p">)</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="n">arg_kind</span><span class="o">::</span><span class="n">custom</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="n">p</span><span class="p">.</span><span class="n">validate_custom</span><span class="p">(</span><span class="n">id</span><span class="p">,</span><span class="w"> </span><span class="p">{});</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">fmt</span><span class="p">[</span><span class="n">pos</span><span class="p">]</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="sc">'}'</span><span class="p">)</span><span class="w"> </span><span class="n">p</span><span class="p">.</span><span class="n">fail</span><span class="p">(</span><span class="s">"invalid format string"</span><span class="p">);</span>
+<span class="w">    </span><span class="o">++</span><span class="n">pos</span><span class="p">;</span>
+<span class="w">  </span><span class="p">}</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">c</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="sc">'}'</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">fmt</span><span class="p">[</span><span class="n">pos</span><span class="p">]</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="sc">'}'</span><span class="p">)</span><span class="w"> </span><span class="n">p</span><span class="p">.</span><span class="n">fail</span><span class="p">(</span><span class="s">"unmatched '}' in format string"</span><span class="p">);</span>
+<span class="w">    </span><span class="o">++</span><span class="n">pos</span><span class="p">;</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>Validator 不保存 <code>specs</code> 内容，也不调用 writer；它只需要 <code>parse_specs</code> 成功并停在 <code>}</code>。</p>
+<p>对自定义 formatter，<code>validate_custom</code> 用 <code>parsers_[id]</code> 调用对应类型的 <code>parse</code>，检查它返回 <code>pc.end()</code>。</p>
+<p>这一步和运行时的 <code>format_custom_impl</code> 在解析协议上完全一样，只是不调用 <code>format</code>。</p>
+<p>因此 <code>constexpr</code> 的 <code>parse</code> 是参与编译期检查的必要条件；非 <code>constexpr</code> 的 <code>parse</code> 会在调用点报出“not a constant expression”。</p>
+<h2 id="sec-28-4-heading"><span class="anchor-inline" id="sec-28-4"></span><span class="secnum">28.4</span>runtime 名字造成的例外</h2>
+<p><code>mini::arg(&quot;name&quot;, value)</code> 返回的是 <code>runtime_named_arg&lt;T&gt;</code>，名字是值的一部分，不在类型里。编译期检查器即使知道它的类型，也无法知道名字；如果把字段上的 <code>&gt;4</code> 交给整数 <code>formatter</code> 检查，又要先知道名字是否能匹配，这是一条循环依赖。mini 的选择很简单：<code>validate_format_string</code> 开头检查 <code>has_runtime_named_args&lt;Args...&gt;</code>；只要存在任何一个运行期命名参数，就跳过<strong>整个格式串</strong>的编译期检查，交由运行期解析器完整检查。</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 28-6</span><span class="listing-caption">运行期命名参数存在时不检查</span><span class="listing-file">mini/fmt.hpp</span></figcaption><pre tabindex="0"><code><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="n">has_runtime_named_args</span><span class="o">&lt;</span><span class="n">Args</span><span class="p">...</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">{</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">  </span><span class="k">return</span><span class="p">;</span>
+<span class="p">}</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">compile_checker</span><span class="o">&lt;</span><span class="n">Args</span><span class="p">...</span><span class="o">&gt;</span><span class="w"> </span><span class="n">checker</span><span class="p">;</span>
+<span class="w">  </span><span class="n">validate_format_core</span><span class="o">&lt;</span><span class="n">Args</span><span class="p">...</span><span class="o">&gt;</span><span class="p">(</span><span class="n">fmt</span><span class="p">,</span><span class="w"> </span><span class="n">checker</span><span class="p">);</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>这比 {fmt} 保守：{fmt} 仍会检查已知的内置字段，只跳过“名字未知且带说明符”的部分；mini 为了不让名字表的构建与未知参数跳过的逻辑膨胀，放弃了更细的检查。直接后果是 <code>mini::format(&quot;{:d}&quot;, mini::arg(&quot;x&quot;, &quot;str&quot;))</code> 可以在编译期通过，运行时才抛出；<code>mini::format(&quot;{:d}&quot;, &quot;str&quot;)</code> 则在编译期失败。静态 <code>&quot;x&quot;_a</code> 仍能获得完整检查，因为它的名字在类型里。测试时应当把这两条对比写进 compile-fail/运行期异常用例，而不是只测静态名字。</p>
+<h2 id="sec-28-5-heading"><span class="anchor-inline" id="sec-28-5"></span><span class="secnum">28.5</span>正例与反例测试</h2>
+<p><code>tests/compile_fail/</code> 下目前有五个必须失败的源文件：</p>
+<figure class="listing language-text"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 28-7</span><span class="listing-caption">必须编译失败的检查</span><span class="listing-file">tests/compile_fail/</span></figcaption><pre tabindex="0"><code>bad_type.cpp     mini::format("{:d}", "not int");</code></pre></div><pre class="listing-rest" tabindex="0"><code>mix.cpp          mini::format("{0} {}", 1, 2);
+oob.cpp          mini::format("{2}", 1, 2);
+spec.cpp         mini::format("{:z}", 1);
+static_name.cpp  mini::format("{other}", "x"_a = 1);
+</code></pre></figure>
+<p><code>run_tests.sh</code> 对每个文件单独运行 <code>g++ -std=c++20 -fsyntax-only</code>；如果编译器退出码为 0，脚本报告该 case 失败。失败时对应的日志在 <code>code/mini-fmt/build/compile_fail_&lt;name&gt;.log</code>。开发者应当偶尔读这些日志：错误停在 <code>mini::report_error</code> 与 <code>basic_format_string</code> 的构造上，确认是期望的检查分支而不是别的编译错误（例如语法错误或缺少头文件）造成的退出非零。仅仅检查“非零退出”可能把无关的错误当成用例成功；更严格的方式是 grep 期望的调用栈或错误片段。</p>
+<p>正例的测试更简单：所有 <code>tests/test_mini.cpp</code> 里带字面量格式串的 <code>mini::format</code> 在编译时都经过了检查；它们能编译并输出正确结果，说明检查器没有误杀合法格式。差分测试里带字面量格式串的调用同样贡献了正例覆盖。若某个合法格式串被错误地拒绝，先检查 <code>parse_specs</code> 的 <code>kind</code> 是否为 <code>invalid</code>（例如把字符串字面量映射成无效指针类别），再检查 <code>type_allowed</code> 的分支是否遗漏。</p>
+<h2 id="sec-28-6-heading"><span class="anchor-inline" id="sec-28-6"></span><span class="secnum">28.6</span>检查的边界与成本</h2>
+<p>mini 的检查覆盖：花括号配对、自动/手动编号混用、下标越界、静态名字查找、数字的基数/字符/字符串/指针类型是否合法、布尔 <code>c</code> 的拒绝、动态宽度/精度引用必须是整数、整数/字符串的精度是否允许、浮点 <code>#</code> 与 locale 的明确拒绝。</p>
+<p>它不检查运行期才可知的值（负的宽度、空指针、超过范围的整数到 <code>char</code> 的转换、浮点的特殊值分支）。</p>
+<p><code>compile_checker</code> 也不验证 <code>formatter::format</code> 是否存在或可调用；<code>formatter_check</code> 只在 <code>arg_view::from</code> 的静态断言里做一次 <code>is_default_constructible</code>，若用户只写了 <code>parse</code> 没写 <code>format</code>，编译错误会在更晚的实例化中出现。</p>
+<p>编译期检查会增加编译时间：每个不同的格式串都会实例化 <code>basic_format_string&lt;Args...&gt;</code> 的构造与 <code>validate_format_core</code>，每个自定义参数还会把 <code>parse_custom_for&lt;T&gt;</code> 的函数指针实例化。<code>constexpr</code> 求值的成本通常比运行期解析高，但只在编译时付一次。<code>_mcf</code> 计划则是在检查之外再做一遍 <code>build_plan</code>，所以编译期格式化的编译时间通常比普通字面量调用更高。这是第 31 章与第 32 章要量化的代价。</p>
+<h2 id="sec-28-u7-heading" class="unnumbered"><span class="anchor-inline" id="sec-28-u7"></span>本章小结</h2>
+<p>mini 的编译期检查由 <code>basic_format_string</code> 的 <code>consteval</code> 字面量构造触发；<code>format_string</code> 通过嵌套 <code>type</code> 成为非推导上下文，迫使 <code>Args...</code> 先从实参推导。</p>
+<p><code>compile_checker</code> 保存类别、静态名字与自定义解析函数三张表，<code>validate_format_core</code> 与运行期共享 <code>parse_arg_id</code>/<code>parse_specs</code> 的语法。</p>
+<p>运行期命名参数让整串检查跳过，这是 mini 相比 {fmt} 的保守简化。compile-fail 用例验证了五个核心错误分支，正例则由所有带字面量格式串的测试覆盖。</p>
+<h2 id="sec-28-u8-heading" class="unnumbered"><span class="anchor-inline" id="sec-28-u8"></span>思考与练习</h2>
+<ol>
+<li>把 <code>format_string_builder</code> 去掉，直接 <code>using format_string = basic_format_string&lt;Args...&gt;</code>，用 GCC 15.2 编译 <code>mini::format(&quot;{}&quot;, 42)</code> 并记录推导错误。解释嵌套 <code>type</code> 怎样使第一个参数成为非推导上下文。</li>
+<li>为 <code>compile_checker</code> 加一个 <code>validate_custom</code> 的测试：自定义 formatter 的 <code>parse</code> 只在某个说明符上成功，用 <code>mini::format(&quot;{:q}&quot;, point{})</code> 实例化并让它编译失败。错误信息里能找到 <code>parse_custom_for</code> 的实例化吗？</li>
+<li>把 <code>has_runtime_named_args</code> 的分支改为“只检查已知名字的字段”，需要怎样修改 <code>validate_format_core</code> 与名字表？给出伪代码，并说明动态名字与自动编号的交互。</li>
+<li>用 1000 个不同的长格式串（每个 8 个字段）编译一个小程序，记录启用/禁用 mini 检查前后的编译时间。与 <code>-O0</code> 和 <code>-O2</code> 分别比较，时间差别主要来自解析还是优化？</li>
+<li>为什么 <code>compile_checker</code> 需要保存 <code>parsers_</code> 而不是在 <code>validate_custom</code> 里现场构造 <code>formatter&lt;U&gt;</code>？提示：<code>U</code> 在运行期函数里已经不可知；编译期又为什么不能按 <code>id</code> 动态选择模板？结合第 7 章的 <code>parse_funcs_</code> 说明。</li>
+</ol>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "ch-28", "kind": "body", "start": 232};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

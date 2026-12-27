@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ch-24 · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter" data-chapter="ch-24" data-part="part-3"><span class="anchor" id="ch-24"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART III / CHAPTER 24</span></div><div class="chapter-number" aria-hidden="true">24</div><div class="chapter-heading"><div class="chapter-kicker">Chapter 24</div><h1 class="chapter-title"><span class="title-text">The Argument Store: A Type-Erased Drawer</span></h1><p class="chapter-deck">An enum tag, a value, and a set of visit functions: enough for runtime formatting to forget the original type.</p></div><div class="objectives"><div class="objectives-label">Chapter objectives <span>OBJECTIVES</span></div><ul><li>Implement mini::arg_view, type tags, and the value union, and make format_builtin dispatch on the tag</li><li>Implement arg_store&lt;Args...&gt;, and understand reference semantics and temporary lifetimes</li><li>Set up mapping rules for built-in types, and handle the special cases of char, bool, and pointers</li></ul></div></header><div class="chapter-body"><p>Once the parser has an argument index, it needs to turn that into a value.</p>
+<p>The values seen at runtime have already lost their original types: <code>int</code>, <code>unsigned</code>, <code>bool</code>, and <code>float</code> each live in a different member of the same union, strings are views, and a custom type is an object address plus a function pointer.</p>
+<p>This chapter looks at how mini constructs, stores, and retrieves these views, and makes an item-by-item comparison with {fmt}'s <code>value&lt;Context&gt;</code> and <code>format_arg_store</code>.</p>
+<h2 id="sec-24-1-heading"><span class="anchor-inline" id="sec-24-1"></span><span class="secnum">24.1</span>Tags and five drawers</h2>
+<p>mini's <code>arg_kind</code> has <code>sint</code>, <code>uint</code>, <code>floating</code>, <code>boolean</code>, <code>character</code>, <code>cstring</code>, <code>string</code>, <code>pointer</code>, and <code>custom</code>, plus <code>none</code>/<code>invalid</code> for unsupported or not-yet-initialized values.</p>
+<p>It folds many widths into <code>sint</code>/<code>uint</code>, groups <code>float</code>/<code>double</code>/<code>long double</code> under <code>floating</code>, and uses an extra <code>float_rank</code> to record the original width.</p>
+<p>Formatting logic in the <code>detail</code> layer still needs to know whether a float is 32, 64, or 80 bits, because the shortest round-trip representation differs; <code>arg_kind</code> itself only answers “should the specifier be parsed by floating-point rules?”</p>
+<p>The mapping is done by <code>kind_of&lt;T&gt;()</code>.</p>
+<p>Its priority order matters: first check whether it is a named wrapper (if so, use <code>unwrap_named_t</code> to get the inner value and map that), then check in order bool, char, integer types, float/double/long double, character arrays, <code>std::string</code>/<code>std::string_view</code>, pointers, <code>nullptr_t</code>, enums, and finally custom types.</p>
+<p>A wrong order produces two kinds of bug: <code>char</code> falls into the integer types and its default output becomes a number; or <code>std::string</code> is first treated as a custom type convertible to <code>std::string_view</code>, so the code looks for <code>formatter&lt;std::string&gt;</code> instead of taking the built-in string path.</p>
+<p>mini avoids these traps with explicit type tests, at the cost of no longer adapting string classes automatically through a <code>to_string_view</code>.</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 24-1</span><span class="listing-caption">The skeleton of the mapping logic</span><span class="listing-file">mini/fmt.hpp kind_of&lt;T&gt;() (simplified)</span></figcaption><pre tabindex="0"><code><span class="k">using</span><span class="w"> </span><span class="n">U</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">remove_cvref_t</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;</span><span class="p">;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="n">is_named_arg_v</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="n">kind_of</span><span class="o">&lt;</span><span class="n">unwrap_named_t</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;&gt;</span><span class="p">();</span>
+<span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">is_same_v</span><span class="o">&lt;</span><span class="n">U</span><span class="p">,</span><span class="w"> </span><span class="kt">bool</span><span class="o">&gt;</span><span class="p">)</span><span class="w">   </span><span class="k">return</span><span class="w"> </span><span class="n">arg_kind</span><span class="o">::</span><span class="n">boolean</span><span class="p">;</span>
+<span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">is_same_v</span><span class="o">&lt;</span><span class="n">U</span><span class="p">,</span><span class="w"> </span><span class="kt">char</span><span class="o">&gt;</span><span class="p">)</span><span class="w">   </span><span class="k">return</span><span class="w"> </span><span class="n">arg_kind</span><span class="o">::</span><span class="n">character</span><span class="p">;</span>
+<span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">is_integral_v</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;</span><span class="p">)</span><span class="w">     </span><span class="k">return</span><span class="w"> </span><span class="kt">signed</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="n">sint</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">uint</span><span class="p">;</span>
+<span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="n">is_floating</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;</span><span class="p">)</span><span class="w">            </span><span class="k">return</span><span class="w"> </span><span class="n">arg_kind</span><span class="o">::</span><span class="n">floating</span><span class="p">;</span>
+<span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="n">is_char_array</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;::</span><span class="n">value</span><span class="p">)</span><span class="w">   </span><span class="k">return</span><span class="w"> </span><span class="n">arg_kind</span><span class="o">::</span><span class="n">cstring</span><span class="p">;</span>
+<span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="n">is_string</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;</span><span class="p">)</span><span class="w">              </span><span class="k">return</span><span class="w"> </span><span class="n">arg_kind</span><span class="o">::</span><span class="n">string</span><span class="p">;</span>
+<span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">is_pointer_v</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="kt">char</span><span class="w"> </span><span class="n">pointer</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="n">cstring</span><span class="p">;</span>
+<span class="w">  </span><span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="kt">void</span><span class="w"> </span><span class="n">pointer</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="n">pointer</span><span class="p">;</span>
+<span class="w">  </span><span class="k">else</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="n">invalid</span><span class="p">;</span>
+<span class="p">}</span>
+<span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">is_enum_v</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;</span><span class="p">)</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="n">kind_of</span><span class="o">&lt;</span><span class="n">std</span><span class="o">::</span><span class="n">underlying_type_t</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;&gt;</span><span class="p">();</span>
+<span class="k">else</span><span class="w">                                          </span><span class="k">return</span><span class="w"> </span><span class="n">arg_kind</span><span class="o">::</span><span class="n">custom</span><span class="p">;</span>
+</code></pre></figure>
+<p>Enums are mapped to their underlying integer type, which is more permissive than some versions of {fmt}: without writing <code>format_as</code>, <code>red</code> in <code>enum class color { red = 1 }</code> is printed as a number.</p>
+<p>That fits the teaching intuition of “an enum is just a small integer,” but a production library should treat it as an explicit choice: {fmt}'s <code>format_as</code> can pick a more meaningful name or the underlying type for an enum, while mini lacks that extension layer.</p>
+<h2 id="sec-24-2-heading"><span class="anchor-inline" id="sec-24-2"></span><span class="secnum">24.2</span>arg_view and arg_store</h2>
+<p><code>arg_view</code> is a tagged union. <code>arg_view::from(const T&amp;)</code> is the only factory that produces one; it usually places the value into the union:</p>
+<ul>
+<li>Integer and floating-point types are written directly into their members; floats also write <code>float_rank</code>.</li>
+<li><code>const char*</code> and character arrays are written as a <code>cstring</code> pointer: an array decays to a pointer to its first character, and the length information is lost here.</li>
+<li><code>std::string</code> and <code>std::string_view</code> are written into the <code>string</code> member, storing the data and size.</li>
+<li><code>void*</code>/<code>nullptr</code> is written into <code>pointer</code>.</li>
+<li>A custom type is written as <code>custom = {&amp;x, &amp;format_custom_impl&lt;U&gt;}</code>.</li>
+</ul>
+<p>The consequence of losing the length must be stated clearly: because a string literal has a terminator at the end, literals are fine; if what is passed in is a local <code>char[N]</code> array with no terminator, output reads past the bounds until it hits a zero.</p>
+<p>{fmt} distinguishes <code>Char[N]</code> from <code>Char*</code> and can store the known length of the former.</p>
+<p>This is a capability gap in mini, and should be made explicit in the documentation or tests: the stripped-down version only guarantees that null-terminated C strings are safe.</p>
+<p>The differences table in Chapter 32 will list this item.</p>
+<p><code>arg_store&lt;Args...&gt;</code> pushes each actual argument into the array.</p>
+<p>It first writes the <code>name_entry</code> for each position (the name is an empty string for unnamed positions), then expands a fold expression to call <code>push_arg</code>.</p>
+<p>The order is guaranteed left to right by pack expansion; this is the same reason {fmt} uses <code>FMT_APPLY_VARIADIC</code>, since the formatting order of specified arguments must be deterministic.</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 24-2</span><span class="listing-caption">arg_store&#x27;s constructor and view</span><span class="listing-file">mini/fmt.hpp</span></figcaption><pre tabindex="0"><code><span class="n">std</span><span class="o">::</span><span class="n">array</span><span class="o">&lt;</span><span class="n">arg_view</span><span class="p">,</span><span class="w"> </span><span class="n">N</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="mi">0</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">N</span><span class="o">&gt;</span><span class="w"> </span><span class="n">values_</span><span class="p">{};</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="n">std</span><span class="o">::</span><span class="n">array</span><span class="o">&lt;</span><span class="n">name_entry</span><span class="p">,</span><span class="w"> </span><span class="n">N</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="mi">0</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">N</span><span class="o">&gt;</span><span class="w"> </span><span class="n">names_</span><span class="p">{};</span>
+<span class="n">std</span><span class="o">::</span><span class="kt">size_t</span><span class="w"> </span><span class="n">count_</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
+
+<span class="k">explicit</span><span class="w"> </span><span class="n">arg_store</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">Args</span><span class="o">&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">args</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">init_names</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">index_sequence_for</span><span class="o">&lt;</span><span class="n">Args</span><span class="p">...</span><span class="o">&gt;</span><span class="p">{},</span><span class="w"> </span><span class="n">args</span><span class="p">...);</span>
+<span class="w">  </span><span class="p">(</span><span class="n">push_arg</span><span class="p">(</span><span class="n">args</span><span class="p">),</span><span class="w"> </span><span class="p">...);</span>
+<span class="p">}</span>
+<span class="n">args_view</span><span class="w"> </span><span class="n">view</span><span class="p">()</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">{</span><span class="n">values_</span><span class="p">.</span><span class="n">data</span><span class="p">(),</span><span class="w"> </span><span class="n">count_</span><span class="p">,</span><span class="w"> </span><span class="n">names_</span><span class="p">.</span><span class="n">data</span><span class="p">(),</span><span class="w"> </span><span class="n">N</span><span class="p">};</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p><code>args_view</code> is a pure view: a <code>values</code> pointer, an argument count, a name-table pointer, and its length.</p>
+<p><code>get(id)</code> checks the lower bound and returns a reference to the value; <code>get_id(name)</code> scans the name table linearly.</p>
+<p>It owns nothing, so if the <code>arg_store</code> returned by <code>make_args(args...)</code> is destroyed when the full expression ends, the <code>args_view</code> becomes invalid as well; this is exactly the same as {fmt} in Chapter 12.</p>
+<h2 id="sec-24-3-heading"><span class="anchor-inline" id="sec-24-3"></span><span class="secnum">24.3</span>Layout differences from {fmt}</h2>
+<p>Put mini's <code>arg_store</code> and {fmt}'s <code>format_arg_store</code> side by side, and you can see which “optimizations” were deliberately left out:</p>
+<table>
+<thead>
+<tr>
+<th>Aspect</th>
+<th>mini::fmt</th>
+<th>{fmt} 12.2.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Argument count and type information</td>
+<td>One <code>arg_view</code> per item, each carrying its own <code>kind</code></td>
+<td>Packed descriptors compress the tags; only beyond 15 items does it fall back to one tag per item</td>
+</tr>
+<tr>
+<td>Integer widths</td>
+<td>A single <code>long long</code> / <code>unsigned long long</code></td>
+<td>Separate tags for 32/64/128-bit types, reducing conversions</td>
+</tr>
+<tr>
+<td>Floating-point widths</td>
+<td>Always stored as <code>long double</code>, plus a separate <code>float_rank</code></td>
+<td>Separate float/double/long double members</td>
+</tr>
+<tr>
+<td>Strings and character arrays</td>
+<td>Both become cstring or string_view; character arrays decay through a pointer</td>
+<td>Distinguishes C strings from string views; character arrays keep a known length</td>
+</tr>
+<tr>
+<td>Named arguments</td>
+<td>One name slot per item (empty or valid), scanned linearly</td>
+<td>One extra slot before the argument array; the name table is stored separately and contiguously</td>
+</tr>
+<tr>
+<td>Dynamic store</td>
+<td>One heap node per argument, owning all strings and custom objects</td>
+<td>Similar, but supports the borrowing semantics of <code>reference_wrapper</code></td>
+</tr>
+<tr>
+<td>Unformattable types</td>
+<td><code>static_assert</code> in <code>formatter_check</code></td>
+<td>After SFINAE, enters the <code>type_is_unformattable_for</code> diagnostic</td>
+</tr>
+</tbody>
+</table>
+<p>These differences do not mean every choice in {fmt} is required for performance.</p>
+<p>In mini, every <code>arg_view</code> carries a pointer-sized tag, so with many arguments it uses more memory than packed descriptors; but its parsing and writers are shorter, and it compiles faster.</p>
+<p>As a teaching implementation, trading explicit tags for “you can see the runtime branches just by reading the code” is an acceptable compromise.</p>
+<h2 id="sec-24-4-heading"><span class="anchor-inline" id="sec-24-4"></span><span class="secnum">24.4</span>The address of a custom type</h2>
+<p>For a custom type, the key action of <code>arg_view::from</code> is to set <code>custom.format</code>:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 24-3</span><span class="listing-caption">This is a function pointer, not a virtual table</span><span class="listing-file">mini/fmt.hpp</span></figcaption><pre tabindex="0"><code><span class="k">static_assert</span><span class="p">(</span><span class="n">formatter_check</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;::</span><span class="n">value</span><span class="p">,</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">              </span><span class="s">"mini::formatter&lt;T&gt; is not specialized for this type"</span><span class="p">);</span>
+<span class="n">arg_view</span><span class="w"> </span><span class="n">a</span><span class="p">;</span>
+<span class="n">a</span><span class="p">.</span><span class="n">kind</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">arg_kind</span><span class="o">::</span><span class="n">custom</span><span class="p">;</span>
+<span class="n">a</span><span class="p">.</span><span class="n">value</span><span class="p">.</span><span class="n">custom</span><span class="p">.</span><span class="n">value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">&amp;</span><span class="n">x</span><span class="p">;</span>
+<span class="n">a</span><span class="p">.</span><span class="n">value</span><span class="p">.</span><span class="n">custom</span><span class="p">.</span><span class="n">format</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">&amp;</span><span class="n">format_custom_impl</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;</span><span class="p">;</span>
+<span class="k">return</span><span class="w"> </span><span class="n">a</span><span class="p">;</span>
+</code></pre></figure>
+<p><code>formatter_check&lt;U&gt;</code> checks <code>std::is_default_constructible_v&lt;formatter&lt;U&gt;&gt;</code>.</p>
+<p>The primary template <code>formatter&lt;T&gt;</code> deletes its default constructor, so when there is no specialization for <code>U</code> the condition is false, compilation stops here, and the message is relatively close to the call site.</p>
+<p>For each custom type, one copy of <code>format_custom_impl&lt;U&gt;</code> is instantiated:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 24-4</span><span class="listing-caption">The runtime call site for custom types</span><span class="listing-file">mini/fmt.hpp</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">T</span><span class="o">&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="kt">void</span><span class="w"> </span><span class="n">format_custom_impl</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="kt">void</span><span class="o">*</span><span class="w"> </span><span class="n">value</span><span class="p">,</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">string_view</span><span class="w"> </span><span class="n">spec</span><span class="p">,</span>
+<span class="w">                        </span><span class="n">format_context</span><span class="o">&amp;</span><span class="w"> </span><span class="n">ctx</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">using</span><span class="w"> </span><span class="n">U</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">remove_cvref_t</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;</span><span class="p">;</span>
+<span class="w">  </span><span class="n">formatter</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;</span><span class="w"> </span><span class="n">f</span><span class="p">;</span>
+<span class="w">  </span><span class="n">parse_context</span><span class="w"> </span><span class="nf">pc</span><span class="p">(</span><span class="n">spec</span><span class="p">);</span>
+<span class="w">  </span><span class="k">auto</span><span class="w"> </span><span class="n">it</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">f</span><span class="p">.</span><span class="n">parse</span><span class="p">(</span><span class="n">pc</span><span class="p">);</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">it</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="n">pc</span><span class="p">.</span><span class="n">end</span><span class="p">())</span><span class="w"> </span><span class="n">report_error</span><span class="p">(</span><span class="s">"invalid format specifier"</span><span class="p">);</span>
+<span class="w">  </span><span class="p">(</span><span class="kt">void</span><span class="p">)</span><span class="n">f</span><span class="p">.</span><span class="n">format</span><span class="p">(</span><span class="o">*</span><span class="k">static_cast</span><span class="o">&lt;</span><span class="k">const</span><span class="w"> </span><span class="n">U</span><span class="o">*&gt;</span><span class="p">(</span><span class="n">value</span><span class="p">),</span><span class="w"> </span><span class="n">ctx</span><span class="p">);</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>There is one notable difference from {fmt} here: the <code>format</code> member of <code>fmt::formatter</code> normally returns an output iterator in fmt, while mini's <code>format_context::out()</code> returns <code>std::string&amp;</code>, so a user formatter's <code>format</code> only needs to return <code>std::string&amp;</code>.</p>
+<p><code>format_custom_impl</code> ignores the return value, but a custom formatter should still return the result of <code>fmt::format_to(ctx.out(), ...)</code> by convention.</p>
+<p>As long as the output eventually lands in the string referenced by <code>ctx.out()</code>, the runtime engine does not use the return value.</p>
+<p>Another difference is that a custom type's <code>parse</code> does not participate in <code>parse_specs</code>'s state machine.</p>
+<p>At runtime, as soon as <code>vformat_to</code> sees <code>arg.kind == custom</code>, it hands everything after the colon (located by <code>find_field_end</code> through brace matching) to the formatter as a <code>std::string_view</code>; only built-in types go through <code>parse_specs</code>.</p>
+<p>This prevents the generic parser from misapplying its checks to custom syntax, but it means a mini custom formatter cannot read other arguments through <code>ctx</code>, nor use <code>dynamic_format_specs</code> for nested widths as in {fmt}.</p>
+<p>If you need that capability, refer to the way {fmt} formatters are written in Chapter 17, or first add an argument view to mini's <code>format_context</code>.</p>
+<h2 id="sec-24-5-heading"><span class="anchor-inline" id="sec-24-5"></span><span class="secnum">24.5</span>Checking lifetimes once more</h2>
+<p>The string stored in an arg_view is a <code>std::string_view</code>, and the stored custom value is a <code>const void*</code>.</p>
+<p>In <code>mini::format(&quot;{}&quot;, std::string(&quot;temporary&quot;))</code>, the temporary <code>std::string</code> lives until the end of the full expression; the <code>arg_store</code> returned by <code>make_args</code> is used inside the function body, and the output is handed to the caller only after the same expression ends.</p>
+<p>So this is safe. What follows is not:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 24-5</span><span class="listing-caption">Carrying a borrowed view out of scope</span><span class="listing-file">dangling-mini.cpp</span></figcaption><pre tabindex="0"><code><span class="n">mini</span><span class="o">::</span><span class="n">args_view</span><span class="w"> </span><span class="nf">make_bad</span><span class="p">()</span><span class="w"> </span><span class="p">{</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">  </span><span class="c1">// cannot bind an rvalue; illustrative</span>
+<span class="w">  </span><span class="k">auto</span><span class="w"> </span><span class="n">store</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">mini</span><span class="o">::</span><span class="n">make_args</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="p">(</span><span class="s">"no longer alive"</span><span class="p">));</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">store</span><span class="p">.</span><span class="n">view</span><span class="p">();</span><span class="w">                                         </span><span class="c1">// dangerous</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>In fact, <code>make_args(T&amp;...)</code> does not even compile this call; the more common dangling comes from storing an <code>args_view</code> as a member or returning it to the caller.</p>
+<p>If you must carry arguments out of scope, use <code>mini::dynamic_format_arg_store</code>: it puts all arguments into independent heap nodes, copies strings into <code>std::string</code>s, moves custom objects into the nodes, and makes the <code>args_view</code> point at those stable nodes until the store is cleared or destroyed.</p>
+<h2 id="sec-24-u6-heading" class="unnumbered"><span class="anchor-inline" id="sec-24-u6"></span>Summary</h2>
+<p>mini uses <code>arg_kind</code> to divide actual arguments into a finite set of kinds, the union in <code>arg_view</code> to store scalars, views, or a custom function pointer, <code>arg_store&lt;Args...&gt;</code> to build a fixed-length array, and <code>args_view</code> to lend that array and the name table to the parser and writers.</p>
+<p>It lacks {fmt}'s packed descriptors, width-specific integer tags, and preserved character-array lengths; these are deliberate simplifications.</p>
+<p><code>dynamic_format_arg_store</code> supplies ownership.</p>
+<p>The next chapter moves from these values toward output, starting with the writers for integers and strings.</p>
+<h2 id="sec-24-u7-heading" class="unnumbered"><span class="anchor-inline" id="sec-24-u7"></span>Exercises</h2>
+<ol>
+<li><code>arg_view</code> already has the <code>float_rank</code> mechanism. Try splitting integer types into <code>i32</code> and <code>i64</code> tags as well: which functions would have to change? What effect might this have on compile time and binary size?</li>
+<li>Why must <code>kind_of</code> check <code>bool</code> and <code>char</code> before <code>std::is_integral_v</code>? If you swapped the order, what output would <code>mini::format(&quot;{}&quot;, true)</code> produce?</li>
+<li>Write a custom type <code>big</code> and a formatter that accepts only <code>const big&amp;</code>. Then try again with a <code>format</code> member that accepts only <code>big&amp;</code> (non-const), and see whether mini's <code>formatter_check</code> still accepts it. How does this differ from {fmt}'s support for const formatting?</li>
+<li>Change the character-array branch to store <code>string_view(x, N - 1)</code> in order to preserve the known length. For <code>char buf[8] = &quot;abc&quot;</code> (with a terminator) and <code>char raw[3] = {'a','b','c'}</code> (without one), what will the output be in each case? Compare with {fmt}.</li>
+<li>When the argument is <code>volatile int*</code>, what does mini's <code>kind_of</code> return? Can it be passed to the <code>void*</code> <code>pointer</code> branch through a <code>static_cast&lt;const void*&gt;</code>? Why does {fmt} not support this kind of pointer?</li>
+</ol>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "ch-24", "kind": "body", "start": 275};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

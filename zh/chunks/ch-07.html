@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ch-07 · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter" data-chapter="ch-07" data-part="part-1"><span class="anchor" id="ch-07"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART I / CHAPTER 07</span></div><div class="chapter-number" aria-hidden="true">07</div><div class="chapter-heading"><div class="chapter-kicker">第 7 章</div><h1 class="chapter-title"><span class="title-text">在编译期读一行格式串</span></h1><p class="chapter-deck">跟着 format_string_checker 走一遍花括号、参数编号和类型检查，理解 {fmt} 的错误为什么能出现在编译期。</p></div><div class="objectives"><div class="objectives-label">本章目标 <span>OBJECTIVES</span></div><ul><li>读懂 parse_format_string 的回调式设计与自动/手动编号约束</li><li>理解 format_string_checker 的类型表、名字表和解析函数表</li><li>解释为什么 report_error 被声明为 constexpr 却不定义 constexpr 实现</li></ul></div></header><div class="chapter-body"><p>现在把镜头拉近到一行具体的格式串：<code>&quot;{1:{0}.2f}&quot;</code>。这段文本对调用者来说只是几个字符，对 {fmt} 来说至少要拆成两件事：第一，外层字段是第 2 个参数（下标 1），它的宽度由第 1 个参数（下标 0）给出；第二，第 1 个参数被当作宽度使用时必须是整数，第 2 个参数是否能接受 <code>f</code> 取决于它自己的类型。检查这些关系需要一个解析器，而且这个解析器在编译期和运行期都在做同一件事。</p>
+<p>{fmt} 没有在 <code>fstring</code> 里另写一套只做检查的“简化语法分析”。它让编译期检查器直接复用运行期的 <code>parse_format_string</code>，只是换了一个处理器。这个处理器不产生输出，只检查参数下标、类型与格式说明符的对应关系，并在需要时调用各类型的 <code>formatter::parse</code>。</p>
+<h2 id="sec-7-1-heading"><span class="anchor-inline" id="sec-7-1"></span><span class="secnum">7.1</span>回调式解析器</h2>
+<p><code>parse_format_string</code> 的签名（<code>base.h:1629-1638</code>）很朴素：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 7-1</span><span class="listing-caption">解析器只认识一个 Handler</span><span class="listing-file">fmt/base.h</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">Char</span><span class="p">,</span><span class="w"> </span><span class="k">typename</span><span class="w"> </span><span class="nc">Handler</span><span class="o">&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="n">FMT_CONSTEXPR</span><span class="w"> </span><span class="kt">void</span><span class="w"> </span><span class="n">parse_format_string</span><span class="p">(</span><span class="n">basic_string_view</span><span class="o">&lt;</span><span class="n">Char</span><span class="o">&gt;</span><span class="w"> </span><span class="n">fmt</span><span class="p">,</span>
+<span class="w">                                       </span><span class="n">Handler</span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="n">handler</span><span class="p">);</span>
+</code></pre></figure>
+<p>它不返回 AST，也不分配节点。扫描过程中，它遇到普通文本就调用 <code>handler.on_text(begin, end)</code>；遇到替换字段就调用 <code>on_arg_id()</code> 取得参数编号，再调用 <code>on_replacement_field(id, begin)</code> 或 <code>on_format_specs(id, begin, end)</code>；发现语法错误就调用 <code>handler.on_error(message)</code>。控制权在扫描器与处理器之间来回交接，处理器返回的迭代器告诉扫描器格式说明符在哪里结束。</p>
+<p>这种风格有一个直接好处：运行时处理器可以把字面量直接拷贝到输出，不需要先建一棵树；编译期处理器可以什么都不写，只做检查；<code>FMT_COMPILE</code> 则可以在编译期把每一次回调的结果变成类型节点。同一套扫描规则，服务三种完全不同的目标。</p>
+<h2 id="sec-7-2-heading"><span class="anchor-inline" id="sec-7-2"></span><span class="secnum">7.2</span>花括号的两套转义</h2>
+<p>扫描器最外层逐个字符前进。读到 <code>{</code> 时，它先把此前累积的字面量交给 <code>on_text</code>，然后从当前位置调用 <code>parse_replacement_field</code>。读到 <code>}</code> 时，它检查下一个字符是否也是 <code>}</code>：是，则把这一段（包括第一个 <code>}</code>）当作字面量交给 <code>on_text</code>，再跳过第二个；否，则报告 <code>unmatched '}' in format string</code>。</p>
+<p>替换字段的开头由 <code>parse_replacement_field</code> 处理（<code>base.h:1581-1626</code>）。它先越过 <code>{</code>，看下一个字符是什么：</p>
+<ul>
+<li>如果直接是 <code>}</code>，这是一个空的自动编号字段，调用 <code>on_arg_id()</code> 取下一个参数，再以空说明符调用 <code>on_replacement_field</code>。</li>
+<li>如果又是 <code>{</code>，这是 <code>{{</code> 的字面量转义，通知处理器写一个 <code>{</code>。</li>
+<li>如果是 <code>:</code>，没有参数编号，先取自动编号，再从冒号后进入 <code>on_format_specs</code>。</li>
+<li>否则调用 <code>parse_arg_id</code> 解析一个整数下标或名字，再根据其后的字符是 <code>}</code>、<code>:</code> 还是别的来决定下一步。</li>
+</ul>
+<p><code>parse_arg_id</code> 对数字的处理有一个细节：如果第一位是 <code>0</code>，它只跳过这一个字符，然后要求后面紧接着 <code>}</code> 或 <code>:</code>。因此 <code>{0}</code> 是合法的下标 0，<code>{01}</code> 不是“下标 1”，而是一个格式错误。这避免了同一个编号出现两种书写方式。名字则以字母或下划线开头，后面可以跟数字与下划线；这与 C++ 标识符的规则接近，但不完全相同。</p>
+<h2 id="sec-7-3-heading"><span class="anchor-inline" id="sec-7-3"></span><span class="secnum">7.3</span>自动编号与手动编号为什么不能混</h2>
+<p><code>parse_context</code>（<code>base.h:843-900</code>）里有一个 <code>next_arg_id_</code>。</p>
+<p>初始值为 0，表示当前处于自动编号模式。每次调用 <code>next_arg_id()</code>，它返回当前计数并加一；一旦调用带有明确下标或名字的 <code>check_arg_id</code>，<code>next_arg_id_</code> 会被设为 -1。</p>
+<p>此后若再调用 <code>next_arg_id()</code>，就直接报错 <code>cannot switch from manual to automatic argument indexing</code>；反过来，已经自动消费过参数后再指定下标，会报 <code>cannot switch from automatic to manual argument indexing</code>。</p>
+<p>这个限制减少了歧义。<code>&quot;{} {0}&quot;</code> 到底表示第 0 个参数出现两次，还是第一个空字段用下标 0、第二个字段也用下标 0？</p>
+<p>如果允许混用，编号的对应关系就不再由格式串的顺序唯一决定。命名参数是另一个维度：<code>fmt::format(&quot;{} {two}&quot;, 1, fmt::arg(&quot;two&quot;, 2))</code> 在 12.2.1 中是合法的（自动字段在前，命名引用在后），但 <code>{name}</code> 的查找也会把自动模式关掉，所以再出现 <code>{}</code> 就会报 &quot;cannot switch from manual to automatic argument indexing&quot;。</p>
+<p>Python 的 <code>str.format</code> 对 <code>{name} {}</code> 更宽容；{fmt} 把顺序限制写得更死。</p>
+<p>这条规则在两个地方执行：运行期由 <code>parse_context::check_arg_id</code> 与 <code>next_arg_id</code> 抛错，编译期由 <code>compile_parse_context</code> 重写后的相同接口在常量求值中报错。编译期还会多做一次越界检查：<code>check_arg_id</code> 中加上了 <code>id &gt;= num_args_</code> 就报告 <code>argument not found</code>。运行时也会在取参时发现下标越界，但那已经是格式说明符完成之后的事了。</p>
+<h2 id="sec-7-4-heading"><span class="anchor-inline" id="sec-7-4"></span><span class="secnum">7.4</span>编译期检查器：三张表</h2>
+<p><code>format_string_checker</code> 在 <code>base.h:1679-1738</code> 定义。它看起来像一个普通的处理器，内部却有三样东西：</p>
+<ul>
+<li><code>types_</code>：每个参数映射后的 <code>detail::type</code> 枚举。它们由 <code>mapped_type_constant&lt;T, Char&gt;::value</code> 展开而来。</li>
+<li><code>named_args_</code>：名字与参数下标的对应表，由 <code>init_static_named_arg</code> 在构造时填入；如果同一个名字出现两次，构造时就报 <code>duplicate named arg</code>。</li>
+<li><code>parse_funcs_</code>：每个参数对应的解析函数指针。<code>invoke_parse&lt;T, Char&gt;</code> 是一个签名统一的包装，会根据 <code>T</code> 的映射类型调用对应 <code>formatter::parse</code>。</li>
+</ul>
+<p><code>context_</code> 是 <code>compile_parse_context&lt;Char&gt;</code>，它带着原始格式串、参数数量和类型数组。<code>on_arg_id()</code> 的三个重载分别处理自动编号、明确下标与名字；<code>on_text()</code> 是空的，因为检查阶段不需要复制文本。<code>on_replacement_field(id, begin)</code> 会转调 <code>on_format_specs(id, begin, begin)</code>，传入一个空范围，这样没有冒号的 <code>{}</code> 也会走到对应 <code>formatter</code> 的 <code>parse</code>，验证它对空说明符是否接受。</p>
+<p><code>on_format_specs</code> 是核心：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 7-2</span><span class="listing-caption">按参数下标选择解析函数</span><span class="listing-file">fmt/base.h（简化）</span></figcaption><pre tabindex="0"><code><span class="n">FMT_CONSTEXPR</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">on_format_specs</span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">id</span><span class="p">,</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">Char</span><span class="o">*</span><span class="w"> </span><span class="n">begin</span><span class="p">,</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">Char</span><span class="o">*</span><span class="w"> </span><span class="n">end</span><span class="p">)</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">    </span><span class="o">-&gt;</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">Char</span><span class="o">*</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">context_</span><span class="p">.</span><span class="n">advance_to</span><span class="p">(</span><span class="n">begin</span><span class="p">);</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">id</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="mi">0</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="n">id</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="n">NUM_ARGS</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="n">parse_funcs_</span><span class="p">[</span><span class="n">id</span><span class="p">](</span><span class="n">context_</span><span class="p">);</span>
+
+<span class="w">  </span><span class="c1">// 参数未知（例如运行期命名参数），跳过整个说明符，保留嵌套的替换字段</span>
+<span class="w">  </span><span class="k">for</span><span class="w"> </span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">bracket_count</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
+<span class="w">       </span><span class="n">begin</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="n">end</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="p">(</span><span class="n">bracket_count</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">0</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="o">*</span><span class="n">begin</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="sc">'}'</span><span class="p">);</span><span class="w"> </span><span class="o">++</span><span class="n">begin</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">*</span><span class="n">begin</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="sc">'{'</span><span class="p">)</span><span class="w"> </span><span class="o">++</span><span class="n">bracket_count</span><span class="p">;</span>
+<span class="w">    </span><span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">*</span><span class="n">begin</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="sc">'}'</span><span class="p">)</span><span class="w"> </span><span class="o">--</span><span class="n">bracket_count</span><span class="p">;</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">begin</span><span class="p">;</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>如果参数编号有效，解析器就把控制权交给该参数类型的 <code>invoke_parse</code>。后者先取映射后的类型 <code>mapped_type</code>，检查 <code>formatter&lt;mapped_type, Char&gt;</code> 是否可以默认构造；如果不可格式化，它返回当前迭代器，让具体的静态断言在别处报告；如果可以，它构造一个局部的 <code>formatter</code>，调用其 <code>parse(ctx)</code>，并返回结束位置。</p>
+<p><code>parse</code> 可能消费多个字符，比如 <code>#010x</code> 或一个带嵌套宽度的说明符；外层扫描器根据返回的指针继续往下走，然后在下一个字符不是 <code>}</code> 时报告 <code>unknown format specifier</code>。</p>
+<p>如果编号来自一个动态命名参数，<code>id</code> 会是 -1。在这种情况下，编译期不知道类型，无法调用 <code>parse</code>；检查器就跳过说明符本身，并小心地处理嵌套的 <code>{...}</code>，避免把宽度字段里的花括号误当作结束。这是“运行时才能确定的格式串部分”在编译期检查中的处理方式：不下结论，保留到运行期。</p>
+<h2 id="sec-7-5-heading"><span class="anchor-inline" id="sec-7-5"></span><span class="secnum">7.5</span>invoke_parse 为什么只检查，不保存状态</h2>
+<p><code>invoke_parse</code> 每次都会构造一个临时的 <code>formatter</code>，调用 <code>parse</code> 后就销毁它。检查阶段只关心 <code>parse</code> 返回的位置和是否报错，运行期真正要用的 <code>format_specs</code> 会由运行时解析器重新解析。这种“检查一次、执行时再解析一次”的做法有两个后果：</p>
+<ol>
+<li>它不需要为每个实参在编译期构建一个带状态的 formatter 对象，也不需要把状态带进运行时的参数存储，因此普通 <code>fmt::format</code> 的代码路径与不做检查时几乎一致。</li>
+<li>它要求 <code>formatter::parse</code> 在常量求值中可执行，且没有运行期副作用。一个依赖全局状态、读取 <code>std::cin</code> 或调用非 <code>constexpr</code> 函数的 <code>parse</code>，无法让字面量格式串通过编译期检查。</li>
+</ol>
+<p>也正因为检查与执行是两次独立解析，<code>parse</code> 在两次调用中必须给出相同的判断。如果某个自定义 <code>formatter::parse</code> 依赖可变全局变量，在编译期接受了一个说明符、运行期却拒绝它，问题会被推迟到运行时。这种设计上的假设应当写进自定义格式化器的文档里。</p>
+<h2 id="sec-7-6-heading"><span class="anchor-inline" id="sec-7-6"></span><span class="secnum">7.6</span>编译期检查能抓住什么</h2>
+<p>下面这些错误在 <code>fmt::format</code> 的字面量调用里会被拒绝（假定 <code>T...</code> 的推导已经完成）：</p>
+<ul>
+<li>未配对的 <code>{</code> 或 <code>}</code>；<code>{01}</code>、<code>{a-b}</code> 这类非法参数标识。</li>
+<li>参数下标超出实参个数，或者混用自动/手动编号。</li>
+<li>对字符串使用 <code>d</code>、<code>x</code>、<code>f</code> 等整型/浮点类型；对整数使用 <code>f</code>、<code>e</code>。</li>
+<li>在字符按字符形式输出（类型为 <code>none</code>、<code>c</code>、<code>?</code>）时使用符号、数值对齐、<code>#</code> 标志，或用 <code>bool</code> 搭配 <code>c</code>。写成 <code>{:#x}</code> 时字符按整数走，<code>#</code> 合法。</li>
+<li>宽度或精度引用了非整数参数（<code>compile_parse_context::check_dynamic_spec</code>，<code>base.h:1254-1259</code>）。</li>
+<li>命名参数不存在、名字重复，或者自定义 <code>formatter::parse</code> 对其说明符报错。</li>
+</ul>
+<p>还有一些检查会在运行期发生：参数个数少于格式串引用、动态给出的宽度为负数、格式化时遇到空字符串指针、locale 无法提供某种分组，等等。二者之间的分工，取决于信息是否在编译期已经可知。</p>
+<aside class="callout callout-source"><div class="callout-head"><span class="callout-kind">source<span class="callout-dot">·</span>源码坐标</span><span class="callout-title">看错误从哪里冒出来
+<code>base.h:1581-1640</code> 是 <code>parse_format_string</code> 与 <code>parse_replacement_field</code> 的全部运行时/编译期共用逻辑；<code>base.h:1661-1738</code> 是 <code>format_string_checker</code> 与 <code>compile_parse_context</code>。如果你想追踪一条错误消息，可以直接在这些位置下断点，或者把格式串拆到最小，再观察编译器打印的实例化栈。</span></div><div class="callout-body"></div></aside>
+<h2 id="sec-7-7-heading"><span class="anchor-inline" id="sec-7-7"></span><span class="secnum">7.7</span>一次编译失败的阅读练习</h2>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 7-3</span><span class="listing-caption">一个会失败的检查</span><span class="listing-file">bad-format.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;fmt/format.h&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code>
+<span class="kt">int</span><span class="w"> </span><span class="nf">main</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">auto</span><span class="w"> </span><span class="n">s</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:d}"</span><span class="p">,</span><span class="w"> </span><span class="s">"not an integer"</span><span class="p">);</span>
+<span class="w">  </span><span class="p">(</span><span class="kt">void</span><span class="p">)</span><span class="n">s</span><span class="p">;</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>用 GCC 15.2 与 C++20 编译，错误栈会沿着 <code>fstring&lt;&gt;</code> 的 <code>consteval</code> 构造函数展开，出现 <code>parse_format_string</code>、<code>format_string_checker::on_format_specs</code>、<code>invoke_parse&lt;const char*, char&gt;</code> 之类的名字，最后停在解析格式说明符时对字符串类型使用 <code>d</code> 的分支。</p>
+<p>错误文本未必每一行都好读，但栈的走向已经给出了模型：<strong>先建类型表，再扫描格式串，最后让对应 formatter 的 parse 判断说明符合不合法</strong>。</p>
+<p>把这个模型记住，比记住某一条错误消息更有用。</p>
+<h2 id="sec-7-u8-heading" class="unnumbered"><span class="anchor-inline" id="sec-7-u8"></span>本章小结</h2>
+<p><code>parse_format_string</code> 是一个不分配节点的回调式扫描器；<code>parse_context</code> 维护自动/手动编号的状态与参数边界；<code>format_string_checker</code> 把实参类型压缩成三张表，在常量求值中按参数下标调用对应 <code>formatter::parse</code>。它复用了运行期的解析逻辑，只把“写出去”换成了“检查并返回结束位置”。代价是要求 <code>parse</code> 可在常量求值中运行，也带来了解析两次的轻微开销；好处是错误在主函数执行之前就已出现。</p>
+<h2 id="sec-7-u9-heading" class="unnumbered"><span class="anchor-inline" id="sec-7-u9"></span>思考与练习</h2>
+<ol>
+<li>手写一个最小 <code>Handler</code>，它的 <code>on_text</code>、<code>on_arg_id</code>、<code>on_replacement_field</code>、<code>on_format_specs</code>、<code>on_error</code> 都有默认实现（例如打印回调参数）。用 <code>parse_format_string</code> 扫描 <code>&quot;a{}b{{c}}d{1:x}&quot;</code>，记录调用顺序。</li>
+<li>为什么 <code>{{</code> 的处理放在 <code>parse_replacement_field</code> 里，而不是让外层扫描器自己吃掉？比较两种做法对 <code>on_text</code> 边界的影响。</li>
+<li>在 <code>format_string_checker::on_arg_id(basic_string_view)</code> 中，当 <code>DYNAMIC_NAMES</code> 为真时找不到名字会返回 -1。构造一个同时包含运行期名字与嵌套说明符的调用，例如 <code>fmt::format(&quot;{name:&gt;{width}}&quot;, fmt::arg(&quot;name&quot;, 1), fmt::arg(&quot;width&quot;, 4))</code>，观察编译期检查与运行期检查各做了什么。</li>
+<li>写一个 <code>parse</code> 非 <code>constexpr</code> 的自定义 formatter，先用 <code>fmt::format(&quot;{}&quot;, value)</code> 的字面量格式串编译，再改用 <code>fmt::runtime(&quot;{}&quot;)</code>。解释两次编译结果为何不同。</li>
+<li>读 <code>base.h:1444-1578</code> 的 <code>parse_format_specs</code>，列出它检查类型类别时用到的四组集合（整型、浮点、字符串、指针），并各举一个合法的说明符和一个非法的说明符。</li>
+</ol>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "ch-07", "kind": "body", "start": 52};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

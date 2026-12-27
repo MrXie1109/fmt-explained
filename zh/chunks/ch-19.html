@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ch-19 · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter" data-chapter="ch-19" data-part="part-2"><span class="anchor" id="ch-19"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART II / CHAPTER 19</span></div><div class="chapter-number" aria-hidden="true">19</div><div class="chapter-heading"><div class="chapter-kicker">第 19 章</div><h1 class="chapter-title"><span class="title-text">Chrono、颜色与输出适配器</span></h1><p class="chapter-deck">时间、终端样式、printf、宽字符与 ostream：{fmt} 与其他接口世界的接缝。</p></div><div class="objectives"><div class="objectives-label">本章目标 <span>OBJECTIVES</span></div><ul><li>会格式化 duration、time_point 与 tm，并了解 C++20 日历类型和 chrono 格式化器的分层</li><li>掌握文本样式、颜色输出与 ANSI 样式的作用边界</li><li>区分 printf、ostream、宽字符、C API 等适配层的用途与限制</li></ul></div></header><div class="chapter-body"><p>核心 API 只认识算术、字符串、指针与自定义类型。真实程序还要打印时间、给终端加颜色、调用只认 <code>printf</code> 的接口、接上已有的 <code>operator&lt;&lt;</code>。{fmt} 把这些需求放在额外的头文件里，每一层都尽量把调用转换成主引擎的格式化或 writer。这样做的结果是：扩展头不必重新实现一套解析与输出，只需要为特定语法或类型补上适配。</p>
+<p>这一章走过这些接口：<code>chrono.h</code> 的日期时间语法、<code>color.h</code> 的 ANSI 样式、<code>printf.h</code> 的 C 风格兼容、<code>ostream.h</code> 的流适配、<code>xchar.h</code> 的宽字符与 <code>fmt-c.h</code> 的 C11 接口。OS 文件 API 只做简要提及，因为它的重点在 I/O 而不在格式化。</p>
+<h2 id="sec-19-1-heading"><span class="anchor-inline" id="sec-19-1"></span><span class="secnum">19.1</span>Chrono：另一套格式语言</h2>
+<p><code>fmt/chrono.h</code> 为 <code>std::chrono::duration</code>、<code>std::chrono::time_point</code>、<code>std::tm</code> 与 C++20 的日历类型提供 formatter（<code>chrono.h</code> 约 2,245 行，其中大部分是转换与字段计算，而不是 writer 本身）。它与通用 <code>format_spec</code> 不同：宽度、对齐等外层选项沿用通用语法，冒号之后则是一段类似 <code>strftime</code> 的转换语言：</p>
+<figure class="listing language-text"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 19-1</span><span class="listing-caption">chrono 格式说明符的两个层次</span><span class="listing-file">fmt/doc/syntax.md</span></figcaption><pre tabindex="0"><code>chrono_format_spec ::= [[fill]align][width]["." precision][chrono_specs]</code></pre></div><pre class="listing-rest" tabindex="0"><code>chrono_specs       ::= conversion_spec | chrono_specs (conversion_spec | literal_char)
+conversion_spec    ::= "%" [padding_modifier] [locale_modifier] chrono_type
+</code></pre></figure>
+<p><code>%</code> 加字母是转换（例如 <code>%Y</code> 四位年份、<code>%m</code> 月份、<code>%d</code> 日、<code>%H</code> 小时、<code>%M</code> 分、<code>%S</code> 秒），其他字符直接照抄。</p>
+<p><code>%</code> 后的填充修饰符有 <code>_</code>（空格）、<code>-</code>（不填充）、<code>0</code>（零填充），只对部分数值型转换有效；<code>E</code> 与 <code>O</code> 是 locale 修饰符，如 <code>%EY</code>、<code>%Od</code>，是否支持取决于本地化数据。</p>
+<p><code>%n</code> 与 <code>%t</code> 分别输出换行与制表符，<code>%%</code> 输出 <code>%</code>。不认识的转换会在解析或格式化时报 <code>format_error</code>。</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 19-2</span><span class="listing-caption">几种 chrono 用法</span><span class="listing-file">chrono.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;fmt/chrono.h&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;chrono&gt;</span>
+
+<span class="k">using</span><span class="w"> </span><span class="k">namespace</span><span class="w"> </span><span class="nn">std</span><span class="o">::</span><span class="nn">chrono_literals</span><span class="p">;</span>
+
+<span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{}"</span><span class="p">,</span><span class="w"> </span><span class="mi">42</span><span class="n">s</span><span class="p">);</span><span class="w">                    </span><span class="c1">// "42s"</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{}"</span><span class="p">,</span><span class="w"> </span><span class="mi">100</span><span class="n">ms</span><span class="p">);</span><span class="w">                  </span><span class="c1">// "100ms"</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:%Q %q}"</span><span class="p">,</span><span class="w"> </span><span class="mi">12345</span><span class="n">ms</span><span class="p">);</span><span class="w">          </span><span class="c1">// "12345 ms"</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:%H:%M:%S}"</span><span class="p">,</span><span class="w"> </span><span class="mi">3</span><span class="n">h</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mi">15</span><span class="n">min</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mi">30</span><span class="n">s</span><span class="p">);</span><span class="w"> </span><span class="c1">// "03:15:30"</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:.2%Q %q}"</span><span class="p">,</span><span class="w"> </span><span class="mf">1.2345</span><span class="n">ms</span><span class="p">);</span><span class="w">        </span><span class="c1">// "1.23 ms"（浮点 duration）</span>
+
+<span class="k">auto</span><span class="w"> </span><span class="n">epoch</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">chrono</span><span class="o">::</span><span class="n">sys_seconds</span><span class="p">{</span><span class="n">std</span><span class="o">::</span><span class="n">chrono</span><span class="o">::</span><span class="n">seconds</span><span class="p">{</span><span class="mi">0</span><span class="p">}};</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:%Y-%m-%d %H:%M:%S}"</span><span class="p">,</span><span class="w"> </span><span class="n">epoch</span><span class="p">);</span><span class="w"> </span><span class="o">//</span><span class="w"> </span><span class="s">"1970-01-01 00:00:00"</span>
+</code></pre></figure>
+<p><code>%Q</code> 是 duration 的数值，<code>%q</code> 是它的单位缩写。对 <code>std::chrono::milliseconds(12345)</code>，<code>%Q</code> 是 <code>12345</code>，<code>%q</code> 是 <code>ms</code>；对 <code>std::chrono::seconds(12345)</code>，单位是 <code>s</code>。</p>
+<p>没有说明符时，duration 的默认输出是“数值 + 单位”：<code>42s</code>、<code>100ms</code>、<code>1.234ms</code>。</p>
+<p>带精度的默认/转换输出只对 <code>rep</code> 为浮点的 duration 合法（源码会在解析时检查 <code>is_floating_point</code> 一类条件）；整数 duration 写 <code>:.2</code> 会在解析时被拒绝。</p>
+<p><code>%Q</code> 与 <code>%q</code> 还可以被宽度、填充包住，例如 <code>{:&gt;10%Q %q}</code>。</p>
+<p>日历转换（<code>%Y</code>、<code>%m</code>、<code>%d</code>、<code>%a</code>、<code>%b</code> 等）只对 <code>std::tm</code> 与 time_point 有效，对 duration 使用会报错；反过来，<code>%Q</code>/<code>%q</code> 只适用于 duration。</p>
+<p>time_point 的 formatter 通常先把它转成日历字段，再复用 <code>formatter&lt;std::tm, Char&gt;</code> 的转换逻辑。</p>
+<p>C++20 的 <code>sys_time</code>、<code>local_time</code>、<code>utc_time</code>、<code>year_month_day</code>、<code>weekday</code>、<code>month</code>、<code>year</code> 等在头文件条件允许时有专门 formatter；其中带时区信息的类型（如 <code>utc_time</code>）在 <code>%z</code>/<code>%Z</code> 等转换上能提供比 <code>sys_time</code> 更多信息，普通 <code>sys_time</code> 若没有时区数据则会在需要时报告 <code>format_error</code>。</p>
+<p><code>std::tm</code> 的字段语义沿用 C：<code>tm_year</code> 是自 1900 起的年数，<code>tm_mon</code> 从 0 开始，<code>tm_mday</code> 从 1 开始。</p>
+<p>官方示例先设置 <code>tm_year = 2010 - 1900</code>、<code>tm_mon = 7</code>、<code>tm_mday = 4</code>，再用 <code>&quot;{:%Y-%m-%d %H:%M:%S}&quot;</code> 得到 <code>2010-08-04 12:15:58</code>。</p>
+<p>如果直接从一个默认构造的 <code>std::tm{}</code> 开始，所有字段都是零，年份会被解释为 1900；<code>tm_isdst</code>、<code>tm_wday</code>、<code>tm_yday</code> 的不一致也可能导致转换输出无意义或抛错。</p>
+<p>使用 time_point 或 C++20 日历类型能避开这些手工填字段的陷阱。</p>
+<p>chrono 的格式化没有改变 writer 的输出哲学：数字仍然经过整数、浮点 writer 的宽度与填充，locale 修饰符通过 locale 路径处理。不同的是它有一套专门的解析器，<code>chrono_format_specs&lt;Char&gt;</code> 保存 chrono 模式、填充、宽度、精度与 locale 选项；一个 <code>chrono_formatter</code> 对象按模式逐个字符写出。读 chrono 源码时，不要期望它复用 <code>parse_format_specs</code> 的每个选项，<code>chrono_specs</code> 的解析是独立的一层。</p>
+<h2 id="sec-19-2-heading"><span class="anchor-inline" id="sec-19-2"></span><span class="secnum">19.2</span>颜色与文本样式</h2>
+<p><code>fmt/color.h</code> 定义了一套终端用的 ANSI 样式：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 19-3</span><span class="listing-caption">终端样式的三种用法</span><span class="listing-file">color.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;fmt/color.h&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code>
+<span class="n">fmt</span><span class="o">::</span><span class="n">print</span><span class="p">(</span><span class="n">fmt</span><span class="o">::</span><span class="n">fg</span><span class="p">(</span><span class="n">fmt</span><span class="o">::</span><span class="n">color</span><span class="o">::</span><span class="n">crimson</span><span class="p">)</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">emphasis</span><span class="o">::</span><span class="n">bold</span><span class="p">,</span>
+<span class="w">           </span><span class="s">"error: {}</span><span class="se">\n</span><span class="s">"</span><span class="p">,</span><span class="w"> </span><span class="s">"disk full"</span><span class="p">);</span>
+
+<span class="n">fmt</span><span class="o">::</span><span class="n">print</span><span class="p">(</span><span class="n">fmt</span><span class="o">::</span><span class="n">bg</span><span class="p">(</span><span class="n">fmt</span><span class="o">::</span><span class="n">color</span><span class="o">::</span><span class="n">navy</span><span class="p">),</span><span class="w"> </span><span class="s">"background</span><span class="se">\n</span><span class="s">"</span><span class="p">);</span>
+
+<span class="n">fmt</span><span class="o">::</span><span class="n">print</span><span class="p">(</span><span class="s">"value = {}</span><span class="se">\n</span><span class="s">"</span><span class="p">,</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">styled</span><span class="p">(</span><span class="mi">42</span><span class="p">,</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">fg</span><span class="p">(</span><span class="n">fmt</span><span class="o">::</span><span class="n">color</span><span class="o">::</span><span class="n">green</span><span class="p">)));</span>
+</code></pre></figure>
+<p><code>fmt::fg</code> 与 <code>fmt::bg</code> 返回可组合的标记，<code>fmt::emphasis</code> 是枚举位（<code>bold</code>、<code>faint</code>、<code>italic</code>、<code>underline</code>、<code>blink</code>、<code>reverse</code>、<code>conceal</code>、<code>strikethrough</code>），用 <code>|</code> 组合。</p>
+<p><code>fmt::styled(value, style)</code> 把样式附着到某个值上，格式说明符仍会对值生效；它的 formatter 继承自 <code>formatter&lt;T&gt;</code>，只是在写出前后插入 ANSI 控制序列。</p>
+<p>这个设计让颜色可以出现在格式串中间而不用拆分输出。</p>
+<p><code>color.h</code> 的输出函数是 <code>fmt::print(style, fmt, args...)</code>、<code>fmt::println(style, ...)</code>，以及接受 <code>FILE*</code> 的版本。它们直接写出 ANSI 转义序列，不负责判断终端是否支持颜色，也不会在重定向到文件时自动关闭。把它用在服务日志、管道或跨平台终端之前，需要调用者自己按 <code>isatty</code> 或环境变量决定是否启用；否则日志文件里会出现 <code>\x1b[...m</code>。Windows 传统控制台需要打开虚拟终端处理；库不会替你调用 <code>SetConsoleMode</code> 一类的系统 API。</p>
+<p>这套颜色是<em>终端文本样式</em>，不是排版意义上的字体与字号。它输出的是带控制码的字符串，不改变数字的宽度计算：样式的转义序列不应当计入对齐宽度，<code>styled</code> 的值仍按原值的显示宽度填充。<code>fmt::text_style</code> 的类型擦除与检查都在内部完成，用户无需写 formatter 就能为已有的格式化值加样式；如果需要给自定义类型设定默认样式，可以写 <code>formatter&lt;styled_arg&lt;T&gt;&gt;</code> 相关的扩展，但通常直接在调用点使用 <code>styled</code> 更清楚。</p>
+<h2 id="sec-19-3-heading"><span class="anchor-inline" id="sec-19-3"></span><span class="secnum">19.3</span>printf：在旧语言上复用新引擎</h2>
+<p><code>fmt/printf.h</code> 提供 <code>fmt::printf</code>、<code>fmt::fprintf</code>、<code>fmt::sprintf</code> 与 <code>vprintf</code> 等接口。它们接受熟悉的 <code>%d</code>、<code>%08x</code>、<code>%.2f</code> 语法，参数传递仍然走参数存储与类型映射，底层 writer 是同一套整数、浮点与字符串实现。因此 C 风格的调用也能得到类型检查（编译期能做的部分）、宽高填充、浮点最短路径等收益，同时不必放弃已有的格式串资产。</p>
+<p>它不是一个完整的 <code>printf</code> 克隆。<code>%n</code> 不提供；POSIX 的位置参数（如 <code>%2$d</code>）是扩展，12.2.0 还补上了“宽度/精度也可以使用位置参数”的支持；不同 libc 的非标准转换和长度修饰符并非逐项兼容。</p>
+<p><code>%p</code>、<code>%s</code> 对空指针、<code>%c</code> 等行为在若干细节上按 {fmt} 的安全语义实现，可能和某个平台的 <code>printf</code> 有微小差异。</p>
+<p>宽字符版本方面，12.0 移除了宽流的 <code>fmt::printf</code> 重载，并对宽字符的 <code>fmt::fprintf</code>/<code>fmt::sprintf</code> 标注弃用；新代码应当优先用窄字符，或者用 <code>xchar.h</code> 的格式化接口。</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 19-4</span><span class="listing-caption">C 风格调用的 {fmt} 版本</span><span class="listing-file">printf.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;fmt/printf.h&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code>
+<span class="kt">int</span><span class="w"> </span><span class="n">written</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">printf</span><span class="p">(</span><span class="s">"%08x %s %.2f</span><span class="se">\n</span><span class="s">"</span><span class="p">,</span><span class="w"> </span><span class="mh">0x2a</span><span class="p">,</span><span class="w"> </span><span class="s">"ok"</span><span class="p">,</span><span class="w"> </span><span class="mf">3.14159</span><span class="p">);</span>
+<span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="n">s</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">sprintf</span><span class="p">(</span><span class="s">"%2$s %1$d"</span><span class="p">,</span><span class="w"> </span><span class="mi">42</span><span class="p">,</span><span class="w"> </span><span class="s">"fmt"</span><span class="p">);</span>
+<span class="o">//</span><span class="w"> </span><span class="n">s</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="s">"fmt 42"</span>
+</code></pre></figure>
+<p>printf 风格与 Python 花括号风格共享 writer，但格式说明符的概念不完全一一对应：<code>%g</code>、<code>%a</code>、<code>%f</code> 的精度默认值、<code>#</code>、<code>0</code> 与位置参数的处理有各自的规则；转换失败时错误也通过 <code>fmt::format_error</code> 或 <code>system_error</code> 传播。不要假设把一个花括号格式串改成 <code>%</code> 风格就会得到逐字节相同的结果；在迁移边界上要跑一遍对照测试。</p>
+<h2 id="sec-19-4-heading"><span class="anchor-inline" id="sec-19-4"></span><span class="secnum">19.4</span>ostream：让旧类型加入新协议</h2>
+<p>很多已有的类型只为 <code>std::ostream</code> 定义了 <code>operator&lt;&lt;</code>，不可能为了使用 {fmt} 再重写 formatter。<code>fmt/ostream.h</code> 给出两个桥：</p>
+<ul>
+<li>继承 <code>fmt::ostream_formatter</code> 的特化：<code>template &lt;&gt; struct fmt::formatter&lt;MyType&gt; : fmt::ostream_formatter {};</code> 会调用该类型的 <code>operator&lt;&lt;</code>，然后把流的内容写入格式化缓冲区。</li>
+<li><code>fmt::streamed(value)</code>：把一个已经支持 <code>operator&lt;&lt;</code> 的值包装成 formatter 可接受的对象，无需定义新的特化。</li>
+</ul>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 19-5</span><span class="listing-caption">让只支持 operator&lt;&lt; 的类型也能格式化</span><span class="listing-file">ostream-bridge.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;fmt/ostream.h&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;ostream&gt;</span>
+
+<span class="k">struct</span><span class="w"> </span><span class="nc">date</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kt">int</span><span class="w"> </span><span class="n">year</span><span class="p">,</span><span class="w"> </span><span class="n">month</span><span class="p">,</span><span class="w"> </span><span class="n">day</span><span class="p">;</span>
+<span class="w">  </span><span class="k">friend</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">ostream</span><span class="o">&amp;</span><span class="w"> </span><span class="k">operator</span><span class="o">&lt;&lt;</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">ostream</span><span class="o">&amp;</span><span class="w"> </span><span class="n">os</span><span class="p">,</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">date</span><span class="o">&amp;</span><span class="w"> </span><span class="n">d</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="n">os</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="n">d</span><span class="p">.</span><span class="n">year</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="sc">'-'</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="n">d</span><span class="p">.</span><span class="n">month</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="sc">'-'</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="n">d</span><span class="p">.</span><span class="n">day</span><span class="p">;</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">};</span>
+
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;&gt;</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">fmt</span><span class="o">::</span><span class="n">formatter</span><span class="o">&lt;</span><span class="n">date</span><span class="o">&gt;</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">ostream_formatter</span><span class="w"> </span><span class="p">{};</span>
+
+<span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="n">s</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"date = {}"</span><span class="p">,</span><span class="w"> </span><span class="n">date</span><span class="p">{</span><span class="mi">2012</span><span class="p">,</span><span class="w"> </span><span class="mi">12</span><span class="p">,</span><span class="w"> </span><span class="mi">9</span><span class="p">});</span>
+<span class="o">//</span><span class="w"> </span><span class="s">"date = 2012-12-9"</span>
+</code></pre></figure>
+<p><code>ostream_formatter</code> 的 <code>parse</code> 通常只接受空说明符，因为流插入不支持 {fmt} 的宽度、精度、进制等格式；格式化时它用 <code>std::ostringstream</code> 或等价的流缓冲区收集结果，再写入输出。这带来额外的分配与虚函数分派，性能不如直接 writer；它能解决旧类型的接入问题，代价是速度。需要高性能的类型应当写专门的 <code>formatter</code>，<code>ostream_formatter</code> 是迁移期的桥。</p>
+<p><code>fmt::print(std::ostream&amp; os, fmt::format_string&lt;T...&gt; fmt, T&amp;&amp;... args)</code> 提供向 <code>std::ostream</code> 输出的入口（<code>ostream.h</code>），它会把格式化结果写入流；<code>fmt/ostream.h</code> 也可以仅为了 <code>streamed</code>/<code>ostream_formatter</code> 而包含。</p>
+<p>stdio 与 iostream 两套错误模型在这里并存：写入流是否失败由流的异常掩码决定，{fmt} 不接管它。</p>
+<p>输出到 <code>FILE*</code> 的 <code>fmt::print</code> 与输出到 <code>std::ostream</code> 的重载通过首参类型区分，写代码时注意不要把 <code>FILE*</code> 隐式转成 bool 后调用错版本。</p>
+<h2 id="sec-19-5-heading"><span class="anchor-inline" id="sec-19-5"></span><span class="secnum">19.5</span>宽字符与 C 接口</h2>
+<p><code>fmt/xchar.h</code> 把 <code>basic_format_string&lt;Char,...&gt;</code>、<code>basic_format_context&lt;OutputIt,Char&gt;</code> 的字符维度铺开，提供 <code>wformat</code>、<code>wprint</code>、<code>wformat_to</code> 等别名与重载。使用方式与窄字符相近，只是格式串与结果换成宽字符类型：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 19-6</span><span class="listing-caption">宽字符格式化</span><span class="listing-file">wide.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;fmt/xchar.h&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code>
+<span class="n">std</span><span class="o">::</span><span class="n">wstring</span><span class="w"> </span><span class="n">s</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="sa">L</span><span class="s">"value = {:&gt;4}"</span><span class="p">,</span><span class="w"> </span><span class="mi">42</span><span class="p">);</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">print</span><span class="p">(</span><span class="sa">L</span><span class="s">"Hello, {}</span><span class="se">\n</span><span class="s">"</span><span class="p">,</span><span class="w"> </span><span class="sa">L</span><span class="s">"世界"</span><span class="p">);</span>
+</code></pre></figure>
+<p>宽字符路径的 Unicode 宽度规则与窄字符的 <code>char</code> 路径不完全相同，<code>xchar.h</code> 内部有单独的转换与写入逻辑；不要假设 <code>fmt::format(L&quot;{:.3}&quot;, L&quot;中文&quot;)</code> 与窄字符版本的截断位置一致。宽字符的 printf 接口已被弃用或移除；跨平台宽字符支持还受 <code>wchar_t</code> 是 16 位还是 32 位的影响。</p>
+<p>12.2.0 新增的 <code>fmt/fmt-c.h</code> 则走另一条方向：不让 C 程序包含 C++ 头文件，而是提供 C11 <code>_Generic</code> 宏与一组 C 函数。</p>
+<p>其类型标签 <code>fmt_type</code> 有 <code>fmt_int</code>、<code>fmt_uint</code>、<code>fmt_bool</code>、<code>fmt_char</code>、<code>fmt_float</code>、<code>fmt_double</code>、<code>fmt_long_double</code>、<code>fmt_cstring</code>、<code>fmt_pointer</code>，与 <code>fmt_arg</code> 的联合体对应；<code>fmt_vformat</code>/<code>fmt_vprint</code> 是可变参数函数的底层，<code>fmt_format(buffer, size, fmt, ...)</code> 与 <code>fmt_print(stream, fmt, ...)</code> 是宏包装。</p>
+<p>返回值是写入数量或负数错误码（如 <code>fmt_error_invalid_arg</code>、<code>fmt_error</code>）。</p>
+<figure class="listing language-c"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 19-7</span><span class="listing-caption">C11 接口的最小示例</span><span class="listing-file">fmt-c.c</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;fmt/fmt-c.h&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code>
+<span class="kt">int</span><span class="w"> </span><span class="nf">main</span><span class="p">(</span><span class="kt">void</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">fmt_print</span><span class="p">(</span><span class="n">stdout</span><span class="p">,</span><span class="w"> </span><span class="s">"The answer is {}.</span><span class="se">\n</span><span class="s">"</span><span class="p">,</span><span class="w"> </span><span class="mi">42</span><span class="p">);</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>C 接口没有 C++ 的模板类型擦除，它依赖 <code>_Generic</code> 在调用点按实参类型选择 <code>fmt_from_*</code> 构造 <code>fmt_arg</code>。它的性能目标是优于 <code>printf</code>/<code>sprintf</code>，代价是支持的参数类型有限、格式串检查更弱、可用功能是核心引擎的子集。要在 C 项目里使用它，需要把 <code>fmt-c</code> 目标构建为库并链接；只包含头文件不能替代库实现。它是 12.2.0 的扩展实验入口，不是 {fmt} 核心 C++ API 的替代。</p>
+<h2 id="sec-19-6-heading"><span class="anchor-inline" id="sec-19-6"></span><span class="secnum">19.6</span>操作系统的文件接口</h2>
+<p><code>fmt/os.h</code> 提供与系统 I/O 直接相关的工具：<code>fmt::file</code>（对文件描述符的 RAII 包装）、<code>fmt::buffered_file</code>（对 <code>FILE*</code> 的所有权包装）以及基于缓冲区的 <code>fmt::ostream</code> 类。</p>
+<p><code>fmt::output_file(path, params...)</code> 接收路径与打开标志、缓冲区大小等<strong>文件参数</strong>，返回一个 <code>fmt::ostream</code>；随后对这个对象调用 <code>.print(&quot;Don't {}&quot;, &quot;Panic&quot;)</code>，格式化结果进入它管理的缓冲区并在刷新时写入文件。</p>
+<p>这些类型管理文件的打开、关闭与错误检查，不是格式化语法的扩展。若只是输出到 <code>stdout</code>，不需要引入它们。</p>
+<h2 id="sec-19-u7-heading" class="unnumbered"><span class="anchor-inline" id="sec-19-u7"></span>本章小结</h2>
+<p><code>chrono.h</code> 定义独立的 chrono 转换语法，duration 的 <code>%Q/%q</code> 与日历字段的 <code>%Y/%m/%d</code> 由不同的 formatter 路径处理；<code>color.h</code> 用 ANSI 转义给文本加样式，不负责终端能力检测；<code>printf.h</code> 把 <code>%</code> 风格调用导向共享 writer；<code>ostream.h</code> 通过 <code>ostream_formatter</code> 或 <code>streamed</code> 把旧类型的 <code>operator&lt;&lt;</code> 接入；<code>xchar.h</code> 铺开宽字符版本，<code>fmt-c.h</code> 用 C11 <code>_Generic</code> 给 C 程序一个受限但更快的入口。</p>
+<p>它们各自是薄适配层，而不是并行维护的第二套格式化引擎。</p>
+<h2 id="sec-19-u8-heading" class="unnumbered"><span class="anchor-inline" id="sec-19-u8"></span>思考与练习</h2>
+<ol>
+<li>不运行代码，先写出 <code>fmt::format(&quot;{:%Y-%m-%d}&quot;, std::chrono::sys_days{std::chrono::year{2024}/2/29})</code> 这类表达式的类型要求：需要哪些头文件？<code>sys_days</code> 是否需要 <code>std::chrono::year_month_day</code> 的构造支持？再用 GCC 15.2 实测。</li>
+<li>写一个 duration 格式化探针，覆盖 <code>42s</code>、<code>100ms</code>、<code>1.2345ms</code>、<code>-12345s</code>，分别使用 <code>{}</code>、<code>{:%Q %q}</code>、<code>{:.2%Q %q}</code> 与 <code>{:&gt;10%Q %q}</code>。哪些组合在编译期被拒绝？不符合预期的输出是哪一条？</li>
+<li>在标准输出被重定向到文件时，<code>fmt::print(fmt::fg(fmt::color::red), &quot;x&quot;)</code> 仍会写入 ANSI 码。写一个 <code>bool use_color()</code>，只在终端支持时启用颜色，并用它包住 <code>fg</code> 调用。</li>
+<li><code>ostream_formatter</code> 与直接继承 <code>formatter&lt;std::string_view&gt;</code> 相比，性能与可用规格上各损失/获得了什么？用一个只支持 <code>operator&lt;&lt;</code> 的 <code>date</code> 与本章 <code>user_id</code> 做对比。</li>
+<li>把 <code>fmt::sprintf(&quot;%2$s %1$d&quot;, 42, &quot;fmt&quot;)</code> 等价改写成花括号格式串。注意位置参数与类型顺序；若不想记位置，也可以用命名参数，写出两种写法。</li>
+</ol>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "ch-19", "kind": "body", "start": 164};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

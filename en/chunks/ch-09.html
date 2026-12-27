@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ch-09 · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter" data-chapter="ch-09" data-part="part-2"><span class="anchor" id="ch-09"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART II / CHAPTER 09</span></div><div class="chapter-number" aria-hidden="true">09</div><div class="chapter-heading"><div class="chapter-kicker">Chapter 9</div><h1 class="chapter-title"><span class="title-text">Meet {fmt}: Design, Versions, and Repository</span></h1><p class="chapter-deck">First draw a map of the 12.2.1 repository, then enter the source: the modules, what each header is responsible for, and the two build paths.</p></div><div class="objectives"><div class="objectives-label">Chapter objectives <span>OBJECTIVES</span></div><ul><li>Understand what {fmt} is for, its version-numbering rules, and the main changes in 12.2.1</li><li>Map include/fmt, src, test, and doc, and explain what each header is responsible for</li><li>Build, link, and run both the compiled library and the header-only mode</li></ul></div></header><div class="chapter-body"><p>When you pick up an unfamiliar library, the worst thing you can do is dive straight into some function body.</p>
+<p>You see dozens of template parameters, several layers of macros, and an unfamiliar table of types, without knowing what role each plays in the overall structure.</p>
+<p>Lay out the directory structure, public headers, and build setup first, so the details that follow have somewhere to land.</p>
+<p>The {fmt} repository is small; the bulk of the code lives in two directories, <code>include/fmt</code> and <code>src</code>.</p>
+<p>Readers new to it are often tripped up by its dual identity: on one hand, it is a formatting library for C++ programs, with its own <code>fmt::format</code>, <code>fmt::print</code>, and extension protocol; on the other, it is the implementation reference and de facto precursor for C++20 <code>std::format</code> and C++23 <code>std::print</code>.</p>
+<p>Many designs have to satisfy two interfaces and two sets of historical baggage, which will explain some of the seemingly roundabout details later.</p>
+<h2 id="sec-9-1-heading"><span class="anchor-inline" id="sec-9-1"></span><span class="secnum">9.1</span>What kind of library this is</h2>
+<p>The official README states its position plainly: a fast, safe formatting library that offers an alternative to C standard I/O and C++ iostreams. Beyond being an alternative, it pursues three properties at once:</p>
+<ul>
+<li>Type safety. Format strings and argument types are matched at compile time wherever possible, with full checking still in place at runtime.</li>
+<li>Performance and size. It avoids unnecessary allocations, locale state, and virtual dispatch, and offers options for trimming and offline compilation.</li>
+<li>Extensibility. Any user-defined type can join the same syntax through <code>formatter&lt;T&gt;</code> or <code>format_as</code>.</li>
+</ul>
+<p>You could put it this way: {fmt} treats formatting as a language with grammar and typing rules, not just a collection of string-concatenation functions.</p>
+<p>Cross-platform consistency is another frequently overlooked goal.</p>
+<p>The C++ standard library's <code>std::ostringstream</code> output for floating-point numbers, dates, and thousands separators varies by platform and locale; <code>printf</code>'s format extensions also differ across libc implementations.</p>
+<p>{fmt}'s default output does not depend on the global locale; it reads the locale only when you pass one explicitly or use the <code>L</code> specifier.</p>
+<p>That matters when writing cross-platform logs and producing comparable output.</p>
+<p>Decoupling the default output from the global locale is intentional.</p>
+<h2 id="sec-9-2-heading"><span class="anchor-inline" id="sec-9-2"></span><span class="secnum">9.2</span>Version coordinates: where 12.x stands in 2026</h2>
+<p>The baseline for this book is <strong>12.2.1</strong>, released 2026-11-07, at commit <code>208219daff58f2a7438f6931cc2ddc358acf33ef</code>. The changes across the 12 series trace a fairly clear path: make the default path faster, make compile-time capabilities stronger, and clean up old interfaces along the way.</p>
+<p>12.0.0 (2025-09-17) reworked default floating-point formatting.</p>
+<p>The dtoa benchmarks in the changelog show that formatting a <code>double</code> into a stack buffer with <code>FMT_COMPILE</code> is more than 60% faster than in 11.2; that figure depends on the hardware and test method, but it shows that the floating-point path is still a focus of performance work.</p>
+<p>12.0 also made <code>fmt::format(&quot;&quot;_cf, 42)</code> usable in constant evaluation when <code>std::string</code> supports <code>constexpr</code>, and added <code>FMT_STATIC_FORMAT</code>, which makes the formatting result a static character array whose length is determined at compile time.</p>
+<p>Width and precision semantics were adjusted as well: precision for strings now works by estimated display width rather than merely truncating code points.</p>
+<p>The release notes mention the behavior of <code>&quot;🐱🐱🐱&quot;</code> in <code>{:.4}</code>, a change that matters especially for tables mixing Chinese and emoji.</p>
+<p>12.1.0 (2025-10-29) was mainly a round of refinements: optimizations to <code>buffer::append</code>, ABI compatibility for <code>locale_ref</code>, <code>std::variant</code>/<code>std::expected</code> working with <code>format_as</code>, more complete module exports, support for cv-qualified types, and <code>FMT_USE_CONSTEVAL</code> becoming a user-configurable macro.</p>
+<p>Small, frequent version bumps do not mean there are no substantive changes; when reading the changelog, pick the entries that overlap most with the features you intend to use.</p>
+<p>12.2.0 (2026-06-16) brought the largest interface expansion in years: the C11 interface <code>fmt/fmt-c.h</code>.</p>
+<p>It uses C11's <code>_Generic</code> to dispatch on argument types at compile time, aiming to let C code use the format-string syntax and fast formatting directly.</p>
+<p>The update also added a standalone C++20 module target, <code>fmt-module</code>, enabled the full Dragonbox lookup-table cache by default (unless the optimization target is binary size), and included some performance and semantic fixes.</p>
+<p><code>FMT_STRING</code> becomes a no-op when <code>FMT_USE_CONSTEVAL</code> is available; <code>fmt::named_arg</code> was promoted from <code>detail</code> to the public API; <code>&lt;fmt/core.h&gt;</code> no longer pulls in <code>format.h</code> by default and is now equivalent to <code>&lt;fmt/base.h&gt;</code>, with the old include behavior restored only by <code>FMT_DEPRECATED_HEAVY_CORE</code>.</p>
+<p>For projects that still follow the old include habits, 12.2 is a release whose migration notes deserve a careful read.</p>
+<p>12.2.1 (2026-11-07) is the patch release the book uses.</p>
+<p>It fixes a heap buffer issue caused by a formatting buffer size overflow on 32-bit targets, an out-of-bounds read while parsing a <code>std::error_code</code> format specifier, and crashes when formatting <code>nullptr</code> with <code>FMT_COMPILE</code> and in <code>to_string(nullptr)</code>.</p>
+<p>There are not many patch entries, but they make the point again that “a format string is input”: even when the API is type-safe, the parser still has to face lengths, bounds, and numeric overflow.</p>
+<aside class="callout callout-note"><div class="callout-head"><span class="callout-kind">note<span class="callout-dot">·</span>Note</span><span class="callout-title">Don't learn the API from the ChangeLog
+The changelog lists what was fixed in chronological order, and it is useful for confirming when a behavior started or when an interface was removed. For everyday APIs and semantics, still rely on <code>doc/api.md</code>, <code>doc/syntax.md</code>, and the header comments. If the three disagree, trust the source at the commit you have pinned, because the documentation may not be in sync yet.</span></div><div class="callout-body"></div></aside>
+<h2 id="sec-9-3-heading"><span class="anchor-inline" id="sec-9-3"></span><span class="secnum">9.3</span>Where the repository is: four maps</h2>
+<p>The cloned root directory looks roughly like this (only the parts relevant to reading the source are listed):</p>
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th>Contents</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>include/fmt/</code></td>
+<td>Public headers and template implementations</td>
+</tr>
+<tr>
+<td><code>src/</code></td>
+<td>The few source files that must be compiled into the library</td>
+</tr>
+<tr>
+<td><code>test/</code></td>
+<td>Unit tests, regression tests, compile-time error tests, fuzz targets</td>
+</tr>
+<tr>
+<td><code>doc/</code></td>
+<td>Markdown documentation plus a few images and scripts</td>
+</tr>
+<tr>
+<td><code>support/</code></td>
+<td>Build and release helper scripts</td>
+</tr>
+<tr>
+<td><code>CMakeLists.txt</code></td>
+<td>CMake project and configuration options</td>
+</tr>
+<tr>
+<td><code>ChangeLog.md</code></td>
+<td>Release changelog</td>
+</tr>
+<tr>
+<td><code>LICENSE</code></td>
+<td>The MIT license</td>
+</tr>
+</tbody>
+</table>
+<p>Three numbers in this tree are worth remembering up front.</p>
+<p>In 12.2.1, <code>include/fmt/base.h</code> is about 2,944 lines, <code>format.h</code> about 4,418, and <code>format-inl.h</code> about 1,973; the other headers range from a few dozen lines to more than two thousand.</p>
+<p>The <code>src</code> directory has only four small files: <code>format.cc</code> puts the template implementations from <code>format-inl.h</code> into a translation unit and explicitly instantiates some common code; <code>fmt.cc</code> is the interface unit for the C++20 module; <code>os.cc</code> holds operating-system extensions; and <code>fmt-c.cc</code> is the C interface.</p>
+<p>This structure shows that {fmt} is mostly implemented as header templates.</p>
+<p>Compiling the library mainly pre-instantiates some code under a number of common configurations, reducing the repeated generation every user would otherwise do.</p>
+<p>The test directory is heavier than in many libraries of similar size.</p>
+<p>Besides the usual <code>format-test.cc</code>, <code>ranges-test.cc</code>, and <code>chrono-test.cc</code>, there are <code>compile-test.cc</code>, <code>compile-error-test</code>, several fuzz targets under <code>fuzzing</code>, as well as <code>args-test.cc</code>, <code>printf-test.cc</code>, and <code>xchar-test.cc</code>.</p>
+<p>For someone reading the source, test files often state edge behavior more precisely than the documentation.</p>
+<p>For example, on a question like “to what extent may named arguments and automatic indexing be mixed?”, <code>format-test.cc</code> contains a set of cases that assert the error text directly, which is more reliable than prose.</p>
+<p>In the documentation directory, <code>syntax.md</code> is the formal description of format-string syntax, <code>api.md</code> is the source for the API documentation, <code>get-started.md</code> holds the minimal example, and <code>ChangeLog.md</code> lives in the root.</p>
+<p>Some behaviors are described more specifically there than in older versions, for example width for strings in terms of display width, the meaning of precision for strings, and nested range specifiers.</p>
+<p>Skimming the syntax document before reading the source helps you avoid confusing the specification with implementation details.</p>
+<h2 id="sec-9-4-heading"><span class="anchor-inline" id="sec-9-4"></span><span class="secnum">9.4</span>Responsibilities of the headers</h2>
+<p>The headers under <code>include/fmt</code> are not split up arbitrarily. Understanding what each header “promises” helps you avoid pulling heavy dependencies into every translation unit unnecessarily.</p>
+<table>
+<thead>
+<tr>
+<th>Header</th>
+<th>Main responsibility</th>
+<th>Where to look when reading the source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>base.h</code></td>
+<td>Base API, argument storage, parse context, type mapping, descriptors, <code>fstring</code>, output iterators, and buffer infrastructure</td>
+<td>Read first; many of the core mechanisms already live here</td>
+</tr>
+<tr>
+<td><code>format.h</code></td>
+<td>Writers for built-in types, formatting function entry points, <code>format_error</code>, the formatting context and <code>format_handler</code>, floating-point writers</td>
+<td>The main stage for the runtime path</td>
+</tr>
+<tr>
+<td><code>format-inl.h</code></td>
+<td>Definitions of the template functions from <code>format.h</code>, for use by <code>FMT_HEADER_ONLY</code> or <code>format.cc</code></td>
+<td>Look up implementations and explicit instantiations</td>
+</tr>
+<tr>
+<td><code>compile.h</code></td>
+<td><code>FMT_COMPILE</code>, compile-time nodes, <code>FMT_STATIC_FORMAT</code>, the <code>_cf</code> literal</td>
+<td>Compile-time formatting</td>
+</tr>
+<tr>
+<td><code>args.h</code></td>
+<td><code>dynamic_format_arg_store</code>, a dynamic store that owns its arguments</td>
+<td>The owning version of type erasure</td>
+</tr>
+<tr>
+<td><code>ranges.h</code></td>
+<td>Formatters for ranges, tuples, maps/sets, and <code>join</code>, plus <code>range_formatter</code></td>
+<td>Nested specifications</td>
+</tr>
+<tr>
+<td><code>chrono.h</code></td>
+<td>Formatting for <code>std::chrono</code> and calendar types</td>
+<td>Dedicated specifiers</td>
+</tr>
+<tr>
+<td><code>std.h</code></td>
+<td>Formatters for standard library types: file paths, optional, variant, error_code, bitset, and so on</td>
+<td>The bridge to the standard library</td>
+</tr>
+<tr>
+<td><code>ostream.h</code></td>
+<td>Lets <code>operator&lt;&lt;</code> types be formatted too</td>
+<td>The iostream seam</td>
+</tr>
+<tr>
+<td><code>printf.h</code></td>
+<td><code>printf</code>-style <code>fmt::printf</code> / <code>fmt::sprintf</code></td>
+<td>Compatibility with C-style interfaces</td>
+</tr>
+<tr>
+<td><code>xchar.h</code></td>
+<td>Wide-character versions of the formatting API</td>
+<td>Generalization over character types</td>
+</tr>
+<tr>
+<td><code>color.h</code></td>
+<td>Terminal text styles and colors</td>
+<td>Styled output</td>
+</tr>
+<tr>
+<td><code>os.h</code></td>
+<td>OS extensions: files, <code>FILE*</code> buffers, system errors, and so on</td>
+<td>Platform-specific</td>
+</tr>
+<tr>
+<td><code>fmt-c.h</code></td>
+<td>The C11 <code>_Generic</code> interface</td>
+<td>Access from C</td>
+</tr>
+</tbody>
+</table>
+<p>Since 12.2.0, <code>&lt;fmt/core.h&gt;</code> is equivalent to <code>&lt;fmt/base.h&gt;</code> by default.</p>
+<p>The old pattern of including core.h alone to get <code>fmt::format</code> no longer holds: if you need <code>format</code>, include <code>&lt;fmt/format.h&gt;</code> directly; if you only need base APIs such as <code>fmt::print</code>, <code>&lt;fmt/base.h&gt;</code> is lighter.</p>
+<p>This problem is easily misdiagnosed as “the library is broken” when upgrading to 12.x, when in fact the header boundary changed.</p>
+<h2 id="sec-9-5-heading"><span class="anchor-inline" id="sec-9-5"></span><span class="secnum">9.5</span>Namespaces, version numbers, and ABI</h2>
+<p>All public names in {fmt} live in <code>namespace fmt</code>, nested with an inline namespace <code>v12</code> (<code>base.h:257-263</code>).</p>
+<p>The benefit of the inline namespace is that callers still write <code>fmt::format</code>, but symbols from different major versions can be distinguished at link time, avoiding silent conflicts when one program depends on two versions.</p>
+<p><code>FMT_VERSION</code> is <code>120201</code> (<code>base.h:24</code>), that is, <code>major * 10000 + minor * 100 + patch</code>; you can rule out old versions at compile time with a condition such as <code>static_assert(FMT_VERSION &gt;= 120200)</code>.</p>
+<p>The library's headers can be included directly or consumed through the CMake targets <code>fmt::fmt</code>, <code>fmt::fmt-header-only</code>, <code>fmt::fmt-module</code>, and <code>fmt::fmt-c</code>.</p>
+<p><code>fmt::fmt-header-only</code> defines <code>FMT_HEADER_ONLY=1</code> (<code>CMakeLists.txt:414-418</code>), so all template implementations are generated in each user's translation units; it suits projects with simple builds or where adding a library dependency to the linker is inconvenient.</p>
+<p><code>fmt::fmt</code>, on the other hand, compiles <code>format.cc</code> into a library target and precompiles common instantiations, which suits larger projects: it shortens compile times and reduces duplicated machine code, though it introduces a link dependency.</p>
+<p>The build options most worth knowing first are <code>FMT_HEADER_ONLY</code>, <code>FMT_USE_EXCEPTIONS</code>, <code>FMT_USE_LOCALE</code>, <code>FMT_BUILTIN_TYPES</code>, and <code>FMT_OPTIMIZE_SIZE</code>.</p>
+<p>Chapter 20 covers them in connection with binary size and performance; for now, it is enough to know that {fmt} is not an immutable single-form implementation: many branches in the headers are decided by these macros before compilation.</p>
+<h2 id="sec-9-6-heading"><span class="anchor-inline" id="sec-9-6"></span><span class="secnum">9.6</span>Your first program, two build paths</h2>
+<p>Start with a version that does not depend on a build system:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 9-1</span><span class="listing-caption">A minimal header-only program</span><span class="listing-file">hello.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#define FMT_HEADER_ONLY</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;fmt/format.h&gt;</span>
+
+<span class="kt">int</span><span class="w"> </span><span class="nf">main</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="n">text</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"Hello, {}!"</span><span class="p">,</span><span class="w"> </span><span class="s">"fmt"</span><span class="p">);</span>
+<span class="w">  </span><span class="n">fmt</span><span class="o">::</span><span class="n">print</span><span class="p">(</span><span class="s">"{}</span><span class="se">\n</span><span class="s">"</span><span class="p">,</span><span class="w"> </span><span class="n">text</span><span class="p">);</span>
+<span class="p">}</span>
+</code></pre></figure>
+<figure class="listing language-bash"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 9-2</span><span class="listing-caption">Compiling with GCC 15.2 (the book&#x27;s experimental environment)</span><span class="listing-file">terminal</span></figcaption><pre tabindex="0"><code>g++<span class="w"> </span>-std<span class="o">=</span>c++20<span class="w"> </span>-O2<span class="w"> </span>-Wall<span class="w"> </span>-Wextra<span class="w"> </span>-I<span class="w"> </span>include<span class="w"> </span>hello.cpp<span class="w"> </span>-o<span class="w"> </span>hello</code></pre></div><pre class="listing-rest" tabindex="0"><code>./hello
+#<span class="w"> </span>Hello,<span class="w"> </span>fmt!
+</code></pre></figure>
+<p><code>FMT_HEADER_ONLY</code> must be defined before any header that uses fmt, usually at the very top of the whole project or added uniformly by the build target. It does not make the headers “as small as header-only implies”: templates are still instantiated for each of your calls, and a slower build is the normal cost.</p>
+<p>The other way is to have {fmt} participate as a compiled library. A minimal CMake project can look like this:</p>
+<figure class="listing language-cmake"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 9-3</span><span class="listing-caption">Adding {fmt} as a subdirectory</span><span class="listing-file">CMakeLists.txt</span></figcaption><pre tabindex="0"><code><span class="nb">cmake_minimum_required</span><span class="p">(</span><span class="s">VERSION</span><span class="w"> </span><span class="s">3.16</span><span class="p">)</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="nb">project</span><span class="p">(</span><span class="s">fmt_hello</span><span class="w"> </span><span class="s">LANGUAGES</span><span class="w"> </span><span class="s">CXX</span><span class="p">)</span>
+
+<span class="nb">set</span><span class="p">(</span><span class="s">CMAKE_CXX_STANDARD</span><span class="w"> </span><span class="s">20</span><span class="p">)</span>
+<span class="nb">set</span><span class="p">(</span><span class="s">CMAKE_CXX_STANDARD_REQUIRED</span><span class="w"> </span><span class="s">ON</span><span class="p">)</span>
+
+<span class="nb">add_subdirectory</span><span class="p">(</span><span class="s">extern/fmt</span><span class="p">)</span>
+<span class="nb">add_executable</span><span class="p">(</span><span class="s">hello</span><span class="w"> </span><span class="s">hello.cpp</span><span class="p">)</span>
+<span class="nb">target_link_libraries</span><span class="p">(</span><span class="s">hello</span><span class="w"> </span><span class="s">PRIVATE</span><span class="w"> </span><span class="s">fmt::fmt</span><span class="p">)</span>
+</code></pre></figure>
+<p>Here <code>extern/fmt</code> is the {fmt} source directory cloned into the project.</p>
+<p>Real projects can use FetchContent, a prebuilt package from a package manager, or <code>fmt::fmt</code> as an imported target from a system installation; the interface does not change.</p>
+<p>The two approaches differ hardly at all in the API; they differ in compile time, binary layout, and which library you need to ship at deployment.</p>
+<h2 id="sec-9-7-heading"><span class="anchor-inline" id="sec-9-7"></span><span class="secnum">9.7</span>How to read the rest</h2>
+<p>The chapters that follow trace one call chain: first the format-string syntax establishes a common language for what the input looks like, then arguments travel from the parameter pack into type-erased storage, then the compile-time checker and the runtime handler are shown doing different things along the same scanning rules, and finally we enter the writers for each type, the formatter extension protocol, range/chrono/color, and compile-time formatting.</p>
+<p>Part 3 rewrites this chain, so Part 2 does not ask you to remember every line of implementation; it asks you to build a map you can turn back to at any time.</p>
+<p>While reading the source, it helps to keep the tests open alongside.</p>
+<p>For example, when you read some flag in <code>basic_format_specs</code>, search <code>format-test.cc</code> for the corresponding format string; when you read how <code>range_formatter::parse</code> handles <code>?</code>, look in <code>ranges-test.cc</code> for the <code>?s</code> cases.</p>
+<p>Much of {fmt}'s behavior is pinned down by tests, and the tests themselves are the finest-grained specification.</p>
+<h2 id="sec-9-u8-heading" class="unnumbered"><span class="anchor-inline" id="sec-9-u8"></span>Summary</h2>
+<p>{fmt} is a formatting library built mainly from header templates, with a compiled library on the side; the 12 series has continued to evolve in performance, compile-time capabilities, and alignment with the standard.</p>
+<p>The 12.2.1 code is spread across <code>base.h</code>, <code>format.h</code>, <code>format-inl.h</code>, and a set of headers split by type domain.</p>
+<p><code>fmt::fmt</code> and <code>fmt::fmt-header-only</code> are the two main build paths.</p>
+<p>Remember that <code>include/fmt/base.h</code> is where the foundational mechanisms live, <code>format.h</code> is the main stage for runtime formatting, and <code>compile.h</code> is the entry point for compile-time freezing; then the source locations in later chapters will not feel scattered.</p>
+<h2 id="sec-9-u9-heading" class="unnumbered"><span class="anchor-inline" id="sec-9-u9"></span>Exercises</h2>
+<ol>
+<li>Use <code>FMT_VERSION</code> to write a <code>static_assert</code> that requires the {fmt} in the build environment to be at least 12.2.0. Then change the version to 13.0.0 and see how the preprocessor's evaluation fails.</li>
+<li>Build the same <code>hello.cpp</code> with <code>fmt::fmt</code> and with <code>fmt::fmt-header-only</code>, and compare executable size and clean-build time. Repeat three times and record a rough average.</li>
+<li>Find every use of <code>FMT_OPTIMIZE_SIZE</code> in the repository and group them by function (locale, Unicode, named arguments, other). Which branches change API behavior rather than only code size?</li>
+<li>Consult the ChangeLog from 12.0.0 to 12.2.1, pick any three changes marked as “optimization”, and say which header or category of functions each of them touched. Do not pick entries whose corresponding location you could not find in the source.</li>
+<li>Open the <code>test/compile-error-test</code> directory and count the error types it covers. Compared with ordinary <code>EXPECT_THROW</code> tests, what additional part of the contract does it verify?</li>
+</ol>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "ch-09", "kind": "body", "start": 96};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ch-21 · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter" data-chapter="ch-21" data-part="part-3"><span class="anchor" id="ch-21"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART III / CHAPTER 21</span></div><div class="chapter-number" aria-hidden="true">21</div><div class="chapter-heading"><div class="chapter-kicker">Chapter 21</div><h1 class="chapter-title"><span class="title-text">Specification, Roadmap, and Test Bench</span></h1><p class="chapter-deck">First decide what not to do, then how to do it: the feature boundary of mini::fmt, its layers, and differential tests.</p></div><div class="objectives"><div class="objectives-label">Chapter objectives <span>OBJECTIVES</span></div><ul><li>Write the requirements matrix and non-goals for mini::fmt, and avoid getting stuck in a swamp of features</li><li>Understand the layers of the parser, argument store, type erasure, writer, compile-time checking, and compiled format</li><li>Set up the build, unit tests, and differential tests against the official {fmt}</li></ul></div></header><div class="chapter-body"><p>By now you have seen how the real {fmt} handles format strings, arguments, types, and the compile-time path.</p>
+<p>What you will build next is a small machine: it does not aim to replace {fmt} or to match its features and performance.</p>
+<p>It reassembles the main gears of those earlier designs in the same order.</p>
+<p>Once it is assembled, many of the dense templates in <code>base.h</code> and <code>format.h</code> will turn into familiar structures.</p>
+<p>This book calls the stripped-down version <strong>mini::fmt</strong>.</p>
+<p>In its final form it is a single C++20 header of about 1,700 lines, at <code>code/mini-fmt/include/mini/fmt.hpp</code>.</p>
+<p>Do not be intimidated by the line count: a good part of it is branches, error messages, and explicit code written out so it can be read on its own; the real core structures are short.</p>
+<p>Below we first set down what it will do, what it will not do, and how it will be verified, and only then write the first line.</p>
+<h2 id="sec-21-1-heading"><span class="anchor-inline" id="sec-21-1"></span><span class="secnum">21.1</span>Feature boundaries</h2>
+<p>mini aims to give the following calls well-defined behavior and, when something goes wrong, a testable exception or compile error:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 21-1</span><span class="listing-caption">Everyday call forms of mini::fmt</span><span class="listing-file">mini-demo.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;mini/fmt.hpp&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code>
+<span class="k">auto</span><span class="w"> </span><span class="n">s</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">mini</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"hello {}"</span><span class="p">,</span><span class="w"> </span><span class="s">"mini"</span><span class="p">);</span>
+<span class="k">auto</span><span class="w"> </span><span class="n">t</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">mini</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:+08d} {:#x} {:.2f}"</span><span class="p">,</span><span class="w"> </span><span class="mi">120</span><span class="p">,</span><span class="w"> </span><span class="mi">42</span><span class="p">,</span><span class="w"> </span><span class="mf">3.14159</span><span class="p">);</span>
+<span class="k">auto</span><span class="w"> </span><span class="n">u</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">mini</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{name:&gt;{width}}"</span><span class="p">,</span><span class="w"> </span><span class="n">mini</span><span class="o">::</span><span class="n">arg</span><span class="p">(</span><span class="s">"name"</span><span class="p">,</span><span class="w"> </span><span class="s">"mini"</span><span class="p">),</span>
+<span class="w">                      </span><span class="n">mini</span><span class="o">::</span><span class="n">arg</span><span class="p">(</span><span class="s">"width"</span><span class="p">,</span><span class="w"> </span><span class="mi">8</span><span class="p">));</span>
+
+<span class="k">using</span><span class="w"> </span><span class="k">namespace</span><span class="w"> </span><span class="nn">mini</span><span class="o">::</span><span class="nn">literals</span><span class="p">;</span>
+<span class="k">auto</span><span class="w"> </span><span class="n">v</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">mini</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{count:&gt;4}"</span><span class="p">,</span><span class="w"> </span><span class="s">"count"</span><span class="n">_a</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">7</span><span class="p">);</span>
+<span class="k">auto</span><span class="w"> </span><span class="n">w</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">mini</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:04d}"</span><span class="n">_mcf</span><span class="p">,</span><span class="w"> </span><span class="mi">42</span><span class="p">);</span><span class="w">       </span><span class="c1">// compile-time plan</span>
+
+<span class="n">mini</span><span class="o">::</span><span class="n">dynamic_format_arg_store</span><span class="w"> </span><span class="n">store</span><span class="p">;</span>
+<span class="n">store</span><span class="p">.</span><span class="n">push_back</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="p">(</span><span class="s">"kept"</span><span class="p">));</span>
+<span class="n">store</span><span class="p">.</span><span class="n">push_back</span><span class="p">(</span><span class="mi">42</span><span class="p">);</span>
+<span class="k">auto</span><span class="w"> </span><span class="n">x</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">mini</span><span class="o">::</span><span class="n">vformat</span><span class="p">(</span><span class="s">"{} {}"</span><span class="p">,</span><span class="w"> </span><span class="n">store</span><span class="p">);</span>
+</code></pre></figure>
+<p>Next to it sits a list of non-goals. Writing down what you will not do matters as much as writing down what you will; otherwise the project swells from “a small implementation for teaching” into poorly maintained duplicate work.</p>
+<table>
+<thead>
+<tr>
+<th>Topic</th>
+<th>mini::fmt's choice</th>
+<th>Rationale</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Core formatting</td>
+<td>Implement</td>
+<td>This is the main line</td>
+</tr>
+<tr>
+<td>Compile-time format string checking</td>
+<td>Implement, with C++20 <code>consteval</code></td>
+<td>Experience {fmt}'s most important safety feature</td>
+</tr>
+<tr>
+<td>Custom <code>formatter&lt;T&gt;</code></td>
+<td>Implement <code>parse</code> / <code>format</code></td>
+<td>Makes the extension protocol clear</td>
+</tr>
+<tr>
+<td>Named arguments (static and dynamic)</td>
+<td>Implement</td>
+<td>Understand the argument model and the checker's name table</td>
+</tr>
+<tr>
+<td>Dynamic argument store</td>
+<td>Implement <code>dynamic_format_arg_store</code></td>
+<td>Understand ownership boundaries</td>
+</tr>
+<tr>
+<td>Compile-time materialization of format strings</td>
+<td>Implement a <strong>compile-time plan</strong>, not a node tree</td>
+<td>Show the idea of “parsing ahead of time” in a feasible way</td>
+</tr>
+<tr>
+<td>Locale, full Unicode width</td>
+<td>Not supported</td>
+<td>Needs platform data and drifts away from the core</td>
+</tr>
+<tr>
+<td>Ranges, tuple, chrono, color, printf</td>
+<td>Not implemented</td>
+<td>Separate systems built on top of the core protocol</td>
+</tr>
+<tr>
+<td><code>format_as</code>, wide characters, <code>printf</code>-style <code>%</code></td>
+<td>Not implemented</td>
+<td>Left as extension exercises</td>
+</tr>
+<tr>
+<td>Builds with exceptions disabled, allocators, C API, shared-library ABI</td>
+<td>Not implemented</td>
+<td>Engineering integration concerns that do not affect the principles</td>
+</tr>
+<tr>
+<td>Performance parity with {fmt}</td>
+<td>Not pursued</td>
+<td>The goal is structural comparison, not replacement</td>
+</tr>
+</tbody>
+</table>
+<p>This table will appear in the final README and in Chapter 32, to keep readers from mistaking mini's capabilities for {fmt}'s.</p>
+<p>For example, <code>mini::format(&quot;{:L}&quot;, 1234567)</code> does not produce digit grouping; it reports “locale is not supported.” And <code>mini</code> provides no formatter for <code>std::vector</code> or <code>std::chrono::seconds</code>.</p>
+<p>These are explicit boundaries.</p>
+<h2 id="sec-21-2-heading"><span class="anchor-inline" id="sec-21-2"></span><span class="secnum">21.2</span>Choosing the layers</h2>
+<p>mini largely follows {fmt}'s layering, with a few simplifications suited to a small implementation:</p>
+<ol>
+<li><strong>Public types layer</strong>: <code>format_string&lt;Args...&gt;</code>, <code>runtime_format_string</code>, <code>format_error</code>, <code>format_context</code>, <code>parse_context</code>, <code>formatter&lt;T&gt;</code>. The entry points are <code>format</code>, <code>format_to</code>, and <code>vformat</code>.</li>
+<li><strong>Compile-time checking layer</strong>: <code>basic_format_string</code>'s <code>consteval</code> constructor and <code>compile_checker</code>. It shares the <code>parse_specs</code> templates with runtime, but argument information comes from a different source.</li>
+<li><strong>Parsing layer</strong>: <code>parse_arg_id</code>, <code>parse_specs</code>, and <code>format_specs</code>. No AST is built; the parser calls a handler or records a plan as it scans.</li>
+<li><strong>Argument storage layer</strong>: <code>arg_kind</code>, <code>arg_view</code>, <code>arg_store&lt;Args...&gt;</code>, <code>args_view</code>. At runtime the original type is no longer known; all that remains are values, kinds, and function pointers.</li>
+<li><strong>Writer layer</strong>: <code>format_integer</code>, <code>format_floating</code>, <code>format_string_value</code>, and so on. The input is <code>arg_view</code> and <code>format_specs</code>; the output is <code>std::string&amp;</code>.</li>
+<li><strong>Runtime handler</strong>: <code>runtime_provider</code>, <code>vformat_to</code>. It walks the format string field by field, parsing, fetching arguments, and formatting.</li>
+<li><strong>Ownership layer</strong>: <code>dynamic_format_arg_store</code>. Handing over a copy is safer than handing over a view that may dangle.</li>
+<li><strong>Compile-time plan</strong>: <code>compiled_format&lt;fixed_string&gt;</code>, <code>build_plan</code>, <code>vformat_compiled_to</code>. It turns the parse result into a <code>constexpr</code> instruction table that is merely replayed at runtime.</li>
+</ol>
+<p>Compared with {fmt}, the two most visible simplifications are:</p>
+<ul>
+<li><strong>Output goes to <code>std::string</code>, not to an arbitrary iterator.</strong> {fmt}'s writers target <code>OutputIt</code> and <code>buffer</code>; mini appends directly to a string. This eliminates <code>appender</code>, <code>reserve_iterator</code>, buffer growth policies, and the implementation of <code>format_to_n</code>; the cost is some control over performance and custom output sinks.</li>
+<li><strong>Only one character type, <code>char</code>.</strong> The <code>Char</code> parameter is still present in mini's <code>formatter</code> template, but the internal logic handles only narrow characters. {fmt}'s code-unit branches, wide-character conversions, and UTF-16 surrogate handling are all omitted.</li>
+</ul>
+<p>These two choices make the code much shorter and also make it clearer how format rules turn into bytes. Once you understand mini's writers, reading {fmt}'s <code>write_padded</code> and <code>iterator_buffer</code> is just a matter of replacing the string with a templated output sink.</p>
+<h2 id="sec-21-3-heading"><span class="anchor-inline" id="sec-21-3"></span><span class="secnum">21.3</span>Directory layout and toolchain</h2>
+<p>The Part III code lives in the repository at these locations:</p>
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th>Contents</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>include/mini/fmt.hpp</code></td>
+<td>The only header</td>
+</tr>
+<tr>
+<td><code>tests/test_mini.cpp</code></td>
+<td>Unit tests, with no dependency on fmt</td>
+</tr>
+<tr>
+<td><code>tests/differential.cpp</code></td>
+<td>Differential tests against {fmt} 12.2.1</td>
+</tr>
+<tr>
+<td><code>tests/compile_fail/*.cpp</code></td>
+<td>Format string checks that must fail to compile</td>
+</tr>
+<tr>
+<td><code>tests/bench.cpp</code></td>
+<td>A small performance comparison</td>
+</tr>
+<tr>
+<td><code>run_tests.sh</code></td>
+<td>Builds, runs the tests, and checks compile failures</td>
+</tr>
+<tr>
+<td><code>README.md</code></td>
+<td>Feature and boundary list</td>
+</tr>
+</tbody>
+</table>
+<p>The local experiment environment is GCC 15.2 (MinGW-w64) on Windows; all commands run from the book project's root directory:</p>
+<figure class="listing language-bash"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 21-2</span><span class="listing-caption">Running mini&#x27;s full test suite</span><span class="listing-file">terminal</span></figcaption><pre tabindex="0"><code><span class="nv">CXX</span><span class="o">=</span>g++<span class="w"> </span>bash<span class="w"> </span>code/mini-fmt/run_tests.sh</code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="c1"># checks=64 failures=0</span>
+<span class="c1"># checks=91 failures=0</span>
+<span class="c1"># compile-fail ok: bad_type</span>
+#<span class="w"> </span>...
+</code></pre></figure>
+<p>In a typical environment <code>g++</code> means the system compiler; on the machine used for this book it is in MinGW's <code>bin</code> directory.</p>
+<p>Any compiler that supports C++20 <code>consteval</code>, class NTTPs, and the floating-point overloads of <code>std::to_chars</code> should be able to build this.</p>
+<p>If the floating-point version of <code>std::to_chars</code> is missing, Chapter 26 explains which check fails.</p>
+<h2 id="sec-21-4-heading"><span class="anchor-inline" id="sec-21-4"></span><span class="secnum">21.4</span>Tests first, implementation second</h2>
+<p>Tests are not decoration added after the library is finished.</p>
+<p>The first step for mini is to fix the form of the assertions: dependency-free <code>expect_eq</code>, <code>expect_true</code>, and <code>expect_error</code>; every error case must check the exception type or a message fragment, not merely whether something was thrown.</p>
+<p>Tests for compile-time checking use the compile-fail form: each <code>.cpp</code> file is compiled individually in <code>run_tests.sh</code> and <strong>must fail to compile</strong>, otherwise the test script exits with a nonzero status.</p>
+<p>Differential tests hand the same format string and arguments to both <code>mini::format</code> and <code>fmt::format</code>.</p>
+<p>This is less work than writing expected values by hand, and it catches more edge cases: Unicode precision for strings, negative zero, non-finite floats, zero padding, hexadecimal floats, and so on are easy to get wrong by hand, and comparing against the real library is more reliable.</p>
+<p>Differential tests do not cover features mini does not support, such as <code>L</code> and <code>#</code> on floats; separate compile-failure or exception tests confirm that they are rejected explicitly rather than silently producing wrong output.</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 21-3</span><span class="listing-caption">How differential and standalone tests divide the work</span><span class="listing-file">tests/README (original in run_tests.sh)</span></figcaption><pre tabindex="0"><code><span class="n">test_mini</span><span class="p">.</span><span class="n">cpp</span><span class="w">     </span><span class="n">fixed</span><span class="w"> </span><span class="n">expectations</span><span class="o">:</span><span class="w"> </span><span class="mi">64</span><span class="w"> </span><span class="n">checks</span><span class="p">,</span><span class="w"> </span><span class="n">runs</span><span class="w"> </span><span class="n">offline</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="n">differential</span><span class="p">.</span><span class="n">cpp</span><span class="w"> </span><span class="n">against</span><span class="w"> </span><span class="n">fmt</span><span class="o">:</span><span class="w"> </span><span class="mi">91</span><span class="w"> </span><span class="n">checks</span><span class="p">,</span><span class="w"> </span><span class="n">needs</span><span class="w"> </span><span class="n">the</span><span class="w"> </span><span class="n">fmt</span><span class="w"> </span><span class="n">headers</span>
+<span class="n">compile_fail</span><span class="o">/</span><span class="w">     </span><span class="n">compiles</span><span class="w"> </span><span class="n">that</span><span class="w"> </span><span class="n">must</span><span class="w"> </span><span class="n">fail</span><span class="o">:</span><span class="w"> </span><span class="mi">5</span><span class="w"> </span><span class="n">checks</span>
+<span class="n">bench</span><span class="p">.</span><span class="n">cpp</span><span class="w">         </span><span class="n">single</span><span class="o">-</span><span class="n">machine</span><span class="w"> </span><span class="n">performance</span><span class="w"> </span><span class="n">observations</span><span class="p">,</span><span class="w"> </span><span class="k">not</span><span class="w"> </span><span class="n">asserted</span><span class="w"> </span><span class="n">in</span><span class="w"> </span><span class="n">CI</span>
+</code></pre></figure>
+<p>Every later chapter ends with at least one group of assertions: success and errors in the parser, ownership in argument storage, item-by-item output of the numeric writers, positive and negative cases for compile-time checking.</p>
+<p>You do not need to rewrite the files into different versions following the chapter order; a more workable approach is to read the code location for a chapter, then follow the call chain through the complete header.</p>
+<p>If you want to type it from scratch, the suggested order is <code>format_specs</code> → <code>parse_specs</code> → <code>arg_view</code> → <code>format_integer</code> → <code>vformat_to</code>: first get <code>mini::format(&quot;{}&quot;, 42)</code> working, then add specifiers, named arguments, the checker, and the plan.</p>
+<aside class="callout callout-try"><div class="callout-head"><span class="callout-kind">try<span class="callout-dot">·</span>Try it</span><span class="callout-title">Write three assertions first
+Before you open <code>mini/fmt.hpp</code>, write down what you expect <code>mini::format(&quot;{:&gt;5}&quot;, &quot;ab&quot;)</code>, <code>mini::format(&quot;{}&quot;, 3.14159)</code>, and <code>mini::format(&quot;{}&quot;, 'A')</code> to return. Then write down what kind of error you expect to see when <code>mini::format(&quot;{:d}&quot;, &quot;ab&quot;)</code> fails at compile time. These will be your touchstone for judging whether the implementation really works as intended.</span></div><div class="callout-body"></div></aside>
+<h2 id="sec-21-u5-heading" class="unnumbered"><span class="anchor-inline" id="sec-21-u5"></span>Summary</h2>
+<p>mini::fmt is a single-header C++20 formatting library that implements core format string parsing, type-erased arguments, basic writers, <code>consteval</code> checking, named arguments, dynamic storage, and a compile-time plan; it does not support locale, ranges, chrono, wide characters, builds with exceptions disabled, or performance parity.</p>
+<p>It is divided into eight layers: public types, compile-time checking, parsing, argument storage, writers, the runtime handler, the ownership store, and the compile-time plan.</p>
+<p>The engineering side uses standalone unit tests, differential tests against {fmt} 12.2.1, and compile-fail cases that must fail to compile.</p>
+<p>Next we start from the smallest runnable skeleton.</p>
+<h2 id="sec-21-u6-heading" class="unnumbered"><span class="anchor-inline" id="sec-21-u6"></span>Exercises</h2>
+<ol>
+<li>If you changed <code>format_to</code>'s output sink to a template parameter <code>OutputIt</code>, which functions would have to become templates along with it? Where would the problem of “the same logical output producing a large number of instantiations for different iterators” appear? List at least three places.</li>
+<li>From this chapter's feature table, pick one “not implemented” feature and estimate how many functions you would have to change and how many new tests you would need to add it to mini. Which feature costs the most? Why?</li>
+<li>Why are differential tests unsuitable for cases where compilation must fail? Describe a way to check both the expected error text and the exit code in CI.</li>
+<li>{fmt}'s <code>compare</code> uses <code>memcmp</code> at runtime and switches to a character-by-character comparison during constant evaluation; mini's parser has no such optimization. Which STL functions are unavailable in constant evaluation, forcing library authors to write two implementations? Give one example of each.</li>
+</ol>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "ch-21", "kind": "body", "start": 246};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

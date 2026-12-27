@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ch-20 · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter" data-chapter="ch-20" data-part="part-2"><span class="anchor" id="ch-20"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART II / CHAPTER 20</span></div><div class="chapter-number" aria-hidden="true">20</div><div class="chapter-heading"><div class="chapter-kicker">Chapter 20</div><h1 class="chapter-title"><span class="title-text">Compile-Time Formatting and Engineering Trade-offs</span></h1><p class="chapter-deck">FMT_COMPILE turns a format string into a node tree; the trade-offs among speed, binary size, and compile time.</p></div><div class="objectives"><div class="objectives-label">Chapter objectives <span>OBJECTIVES</span></div><ul><li>Distinguish the “compile-time checking” of FMT_STRING from the “compile-time parsing into fixed nodes” of FMT_COMPILE</li><li>Read text, field, spec_field, concat, and the constexpr compilation pipeline in compile.h</li><li>Put compile-time formatting back into the build system: header-only mode, shared libraries, modules, size options, and upgrade impact</li></ul></div></header><div class="chapter-body"><p>By Chapter 19, the path of ordinary <code>fmt::format</code> is complete: the format string is checked once at compile time, parsed again at run time, and then written out.</p>
+<p><code>FMT_STRING</code> is just an identity macro on the 12.2.1 <code>consteval</code> path; historically it was used to turn on compile-time checking.</p>
+<p><code>FMT_COMPILE</code>, by contrast, moves parsing earlier and freezes the result into a set of typed nodes.</p>
+<p>Callers still write <code>fmt::format(FMT_COMPILE(&quot;...&quot;), args...)</code>, but at run time the format text is no longer scanned.</p>
+<p>This chapter reads <code>compile.h</code>: how the macro tells compile time from run time, how the node tree is built at compile time, how <code>spec_field</code> stores an already-parsed <code>formatter</code>, and what this machinery buys in speed, compile time, and binary size.</p>
+<p>Finally we put it back into the build system: header-only mode, the compiled library, modules, size-reduction options, and the interface changes that are easy to trip over when upgrading to 12.x.</p>
+<h2 id="sec-20-1-heading"><span class="anchor-inline" id="sec-20-1"></span><span class="secnum">20.1</span>The FMT_COMPILE entry point</h2>
+<p>The macro definition (<code>compile.h:33-40</code>) is itself thin:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 20-1</span><span class="listing-caption">Two fallbacks for compile-time strings</span><span class="listing-file">fmt/compile.h</span></figcaption><pre tabindex="0"><code><span class="cp">#if defined(__cpp_if_constexpr) &amp;&amp; defined(__cpp_return_type_deduction)</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="cp">#  define FMT_COMPILE(s) FMT_STRING_IMPL(s, fmt::compiled_string)</span>
+<span class="cp">#else</span>
+<span class="cp">#  define FMT_COMPILE(s) FMT_STRING(s)</span>
+<span class="cp">#endif</span>
+</code></pre></figure>
+<p>On supported compilers, it passes <code>s</code> through <code>FMT_STRING_IMPL</code> but swaps the base class for <code>fmt::compiled_string</code>, producing a local type derived from it.</p>
+<p><code>is_compiled_string&lt;S&gt;</code> checks that inheritance.</p>
+<p><code>fmt::format</code> and <code>format_to</code> have overloads that take <code>is_compiled_string&lt;S&gt;</code> and take the compile-time branch; on older compilers it degrades to an ordinary <code>FMT_STRING</code> and produces no nodes.</p>
+<p>The official documentation has long marked this feature experimental, but the 12.x implementation already uses it as a stable path.</p>
+<p>Using C++20 class NTTPs, <code>using namespace fmt::literals; &quot;{}&quot;_cf</code> can produce a compile-time string more directly (<code>compile.h:55-59</code>).</p>
+<p>The template parameter of <code>_cf</code> is <code>detail::fixed_string</code>, which turns the string literal into a type, and it then calls <code>FMT_COMPILE(Str.data)</code>; without that literal, the macro version also works.</p>
+<p>Both have the same effect; which one to use depends on whether you want the literal to read more like a tag or a macro call.</p>
+<p>The compile-time overload of <code>fmt::format</code> (<code>compile.h:490-521</code>) first handles a special case: if the format string is exactly <code>&quot;{}&quot;</code>, it calls <code>fmt::to_string(first)</code> directly (or <code>.value</code> for a named argument), without even building a node tree.</p>
+<p>This is the shortest path for <code>FMT_COMPILE(&quot;{}&quot;)</code>, and a common hot spot in benchmarks that format an integer or float into a stack buffer.</p>
+<p>Other format strings go through <code>detail::compile&lt;T...&gt;(S())</code>.</p>
+<p><code>detail::compile</code> is a <code>constexpr</code> function.</p>
+<p>It wraps the string view into a <code>compile_format_string</code> type list, scans the format string, and returns a node tree whose type may be <code>unknown_format</code>.</p>
+<p>The return type of <code>compile_format_string</code> is checked in an <code>if constexpr</code>: if it is <code>unknown_format</code>, something could not be handled statically (for example, a dynamic named argument with a non-empty specifier), so <code>fmt::format</code> falls back to run time; otherwise it returns <code>fmt::format(compiled, args...)</code>, which calls the node tree's <code>format</code>.</p>
+<p>The fallback keeps the functionality and gives up the promise of “completely eliminating parsing”.</p>
+<p>If <code>S</code> comes from a run-time variable, this path is not available: <code>is_compiled_string</code> holds only for types, and there is no such type path at run time. There is no general way to get “run-time format string + compile-time optimization”; the format string must be visible to the compiler.</p>
+<h2 id="sec-20-2-heading"><span class="anchor-inline" id="sec-20-2"></span><span class="secnum">20.2</span>What a node is</h2>
+<p>The nodes in <code>compile.h</code> are all small structs with a <code>char_type</code> alias and a <code>format(OutputIt, const Args&amp;...)</code> member function. The main nodes are:</p>
+<table>
+<thead>
+<tr>
+<th>Node</th>
+<th>Meaning</th>
+<th>Run-time behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>text&lt;Char&gt;</code></td>
+<td>A run of literal text</td>
+<td>Calls <code>write&lt;Char&gt;(out, data)</code> to copy the string view</td>
+</tr>
+<tr>
+<td><code>code_unit&lt;Char&gt;</code></td>
+<td>A single-character literal</td>
+<td><code>*out++ = value</code></td>
+</tr>
+<tr>
+<td><code>field&lt;Char,V,N&gt;</code></td>
+<td><code>{N}</code> with no specifier</td>
+<td>Fetches argument N with <code>detail::get&lt;N&gt;</code> and writes it in the default format</td>
+</tr>
+<tr>
+<td><code>runtime_named_field&lt;Char&gt;</code></td>
+<td>Run-time named reference, no specifier</td>
+<td>Looks the name up among the arguments; throws if it is not found</td>
+</tr>
+<tr>
+<td><code>spec_field&lt;Char,V,N&gt;</code></td>
+<td><code>{N:...}</code> with a specifier</td>
+<td>Calls the <code>formatter&lt;V,Char&gt;</code> already constructed at compile time</td>
+</tr>
+<tr>
+<td><code>concat&lt;L,R&gt;</code></td>
+<td>Two nodes concatenated</td>
+<td><code>lhs.format</code> first, then <code>rhs.format</code></td>
+</tr>
+<tr>
+<td><code>unknown_format</code></td>
+<td>Cannot be parsed statically</td>
+<td>Triggers a fallback to run-time <code>fmt::format</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>text</code>, <code>code_unit</code>, <code>field</code>, and so on all have <code>is_compiled_format&lt;T&gt;</code> specialized to <code>true_type</code>, and the compile-time overload of <code>format</code> selects on this trait.</p>
+<p><code>concat</code> is binary; a long format string becomes a chain of nodes strung together by <code>concat</code>.</p>
+<p>Each node knows the type <code>Char</code> and the type of argument N (in <code>V</code> and <code>N</code>), so <code>format</code> can pass arguments by value or by reference without run-time descriptors or tags.</p>
+<p>The recursion in <code>compile_format_string</code> is template-based and expanded at compile time. Starting at <code>POS</code>, it looks at the current character:</p>
+<ul>
+<li>If it is not <code>{</code>/<code>}</code>, find the next brace, emit <code>text</code> (when the length is greater than 1) or <code>code_unit</code> (for a single character), then use <code>parse_tail</code> to combine the rest into a <code>concat</code>.</li>
+<li>On <code>{{</code> or <code>}}</code>, emit the corresponding single character and recurse.</li>
+<li>On <code>{</code>, parse the argument id: automatic, numeric, or named. The mutual-exclusion rule between automatic and manual indexing is checked at compile time in <code>compile.h</code> as well, with <code>static_assert</code>/<code>static_cast</code>, using the same rule as at run time.</li>
+<li>The argument id maps to the Nth type in the type list (<code>get_type&lt;N, Args&gt;</code>). If it is immediately followed by <code>}</code>, emit <code>field&lt;Char, V, N&gt;</code>; if there is a <code>:</code>, call <code>parse_specs&lt;V, Char&gt;</code> to construct a <code>formatter&lt;V,Char&gt;</code> at compile time and call its <code>parse</code>, then store the result in <code>spec_field</code>.</li>
+<li>If a named argument matches a static name in the type list, it is handled by the corresponding index; if it matches nothing and has no specifier, emit <code>runtime_named_field</code>; if it matches nothing and has a specifier, the type is unknown, so return <code>unknown_format</code> and let the outer layer fall back to run time.</li>
+</ul>
+<p><code>parse_specs</code> uses a <code>compile_parse_context&lt;Char&gt;</code> context, with <code>num_args</code> set to <code>max_value&lt;int&gt;()</code> and an empty type list (<code>compile.h:298-309</code>).</p>
+<p>It only parses the syntax and saves it in the formatter; since the argument type is already fixed by <code>V</code>, specifier checking is still done by <code>formatter&lt;V&gt;::parse</code>.</p>
+<p>The formatter stored by <code>spec_field</code> is a genuinely constructed member object, not a local variable constructed anew on every run-time call.</p>
+<p>```cpp caption=&quot;The format call in <code>spec_field</code>&quot; filename=&quot;fmt/compile.h:224-236 (simplified)&quot;
+template &lt;typename Char, typename V, int N&gt;
+struct spec_field {
+formatter&lt;V, Char&gt; fmt;
+template &lt;typename OutputIt, typename...</p>
+<p>T&gt;
+constexpr auto format(OutputIt out, const T&amp;...</p>
+<p>args) const -&gt; OutputIt {
+const auto&amp; vargs =
+fmt::make_format_args&lt;basic_format_context&lt;OutputIt, Char&gt;&gt;(args...);
+basic_format_context&lt;OutputIt, Char&gt; ctx(out, vargs);
+return fmt.format(get_arg_checked&lt;V, N&gt;(args...), ctx);
+}
+};</p>
+<figure class="listing language-text"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 20-2</span><span class="listing-caption">text</span></figcaption><pre tabindex="0"><code>
+Notice that it still builds a `format_args` context — some formatter `format` functions may need to access other arguments (for example, dynamic width or precision fetched through the context), and this context is only a reference view on the stack; `get_arg_checked` pulls the Nth value out of the variadic pack, checks that it is not a named argument, and passes it straight to `fmt.format`. Parsing is gone, but argument access is not zero-cost: it still has to fetch the Nth reference through template instantiation. For a `field` with no specifier, `format` directly does `write&lt;Char&gt;(out, arg)`; for string types, it converts to `string_view` and then copies or writes, so it is much shorter than the run-time descriptor path.</code></pre></div><pre class="listing-rest" tabindex="0"><code>
+## How much faster compile-time code can be
+
+The 12.0.0 changelog gave one comparison: formatting a `double` into a stack-allocated buffer with `FMT_COMPILE` is more than 60% faster in 12.0 than in 11.2 (dtoa benchmark, Apple M1 Pro, Clang 17). That figure mixes several changes: 12.0's optimization of default floating-point formatting, full Dragonbox caching, and compile-time nodes eliminating run-time parsing. It is not causal proof that “`FMT_COMPILE` alone brings 60%”. To measure your own scenario, run the run-time `fmt::format("{}", x)`, `fmt::format(fmt::runtime("{}"), x)`, and `fmt::format(FMT_COMPILE("{}"), x)` under the same compiler, the same flags, the same output buffer, and the same data distribution; your project's own benchmark means more than a number quoted from elsewhere.
+
+What the compile-time path eliminates is the scanner and generic specifier parsing: ordinary `fmt::format` has to parse the text pointed to by `fmt` at run time, look up argument indices, build `dynamic_format_specs`, check the set of types, and handle dynamic width; `FMT_COMPILE` freezes those results into nodes and formatter members. It does not eliminate the writer's number conversion or output buffering, nor the construction of `format_context`. So the `FMT_COMPILE("{}")` special case (straight to `to_string`) is only the simplest case; `FMT_COMPILE("{:08.2f}")` still has to run the floating-point writer's rounding and padding, it just does not need to parse the `08.2f` string.
+
+`FMT_STATIC_FORMAT("{}", 42)` goes a step further: `formatted_size` computes at compile time the length the result needs, `static_format_result&lt;N&gt;` writes the result into a fixed-size character array at construction, and `str()`/`c_str()` access it directly. For output made entirely of constants, this is a true “compile-time string”: when evaluated at compile time, the generated machine code can be left with only static data. Its arguments must all be constant expressions; the result of `FMT_STATIC_FORMAT` is a `static_format_result&lt;N&gt;` object, suited to inline constants or template parameters, not to dynamic input. The assembly example in the 12.0 changelog compresses it to a single `.asciiz "42"`; that is the goal, not a guarantee — whether it can be completed during constant evaluation depends on the compiler and on `std::string`'s constexpr support.
+
+## When it cannot be done at compile time
+
+`FMT_COMPILE` is not a universal prefix that makes “any format string faster”. The following cases make it fall back or keep run-time overhead:
+
+- The format string is passed through a run-time variable, so its type has no `is_compiled_string`.
+- A named argument is supplied by `fmt::arg` and has a non-empty format specifier. At check time there is no static name in the type list; `compile_format_string` returns `unknown_format` directly for an unknown named reference, even if it could be found at run time.
+- A custom `formatter::parse` is not `constexpr` or depends on run-time state. Constructing the `formatter` and calling `parse` at compile time fails; such a type cannot be used in that field of `FMT_COMPILE`.
+- Very deep nesting and very many fields increase template recursion depth and compile time; {fmt} does not treat inputs of arbitrary length as templates that can be expanded indefinitely.
+- Dynamic width or precision can be parsed at compile time into an argument reference, but the actual value is still a run-time matter; nodes store references and indices, and at run time `ctx.arg(...)` still runs.
+
+One hidden cost of compile-time formatting is **binary size**. Each distinct format string produces a set of node types and `format` instantiations; the field's `formatter` state, the address and length of string literals, and the template instance of every `concat` all end up in the code. Projects with many short format strings and scattered call sites may see `.text` grow noticeably; concentrating shared format strings in one function, or using `FMT_COMPILE` only on hot paths, pays off more than spreading it everywhere. Different output iterator types returned by `format_to` also create a new instantiation for each `OutputIt` combination; fixing the output to a `memory_buffer` or a `std::string` back inserter reduces the combinations.
+
+Compile time rises too: every `FMT_COMPILE` call instantiates the `compile_format_string` recursion and `parse_specs`, and the compiler also has to inline-optimize the node tree. After a large project enables it everywhere, “build time is acceptable” can turn into “we have to split template instantiations”; these are two different kinds of cost from run-time optimizations in floating-point or literal parsing. Leaving this choice to each call site instead of forcing it on globally is one of the more restrained points of {fmt}'s API design.
+
+## Back to engineering: build modes and size options
+
+Chapter 9 already described the two paths `fmt::fmt` and `fmt::fmt-header-only`. Compile-time formatting widens the difference between them: header-only mode makes every translation unit instantiate all nodes and writers, so generation takes longer; compiled-library mode can pre-instantiate the common non-template parts (such as `vformat`, locale, and the generic floating-point path) into the library, but nodes and formatters are still instantiated per call site. CMake's `FMT_MODULE` and `fmt::fmt-module` offer a route for C++20 modules that reduces repeated parsing and header expansion, but a module build requires compiler and build-system support, and you cannot assume it is available without checking.
+
+Size-sensitive configurations include:
+
+- `FMT_OPTIMIZE_SIZE=1`: turns off locale support and applies a round of size optimization; `=2` additionally turns off some Unicode features and named arguments and optimizes more aggressively. The source branches on it in `base.h` and the other headers, so when checking whether a feature is available, search for the macro in the version you are using rather than relying on old documentation.
+- `FMT_BUILTIN_TYPES=0`: keeps only `int` as a built-in type; other arithmetic types go through the extension API. This reduces how many writers the library instantiates for each integer or floating-point type, but adds an indirect call to every formatting operation, so performance must be measured again.
+- `FMT_USE_LOCALE=0`: turns off the implementation and types for locale support. Format strings using `L` may still be parsed (depending on the source branch), but you will not get grouping, or the option is not available at all; verify per version.
+- `FMT_USE_FULL_CACHE_DRAGONBOX=0`: gives back some floating-point speed for a smaller static lookup table, as discussed earlier.
+- Disabling exceptions (`FMT_USE_EXCEPTIONS=0` or the compiler's `-fno-exceptions`): reduces unwind-related code and exception paths, but run-time errors terminate the program.
+
+These options are not completely independent. `FMT_OPTIMIZE_SIZE` changes the default switch for locale, and locale in turn affects the grouping paths for floating-point and integer values; disabling exceptions changes how `FMT_THROW` expands and thus affects code size; `FMT_BUILTIN_TYPES=0` and `FMT_COMPILE`'s node types also interact (whether a `field` in a node goes through a custom handle or directly to a writer). To get trustworthy size data, you have to build and measure each configuration on the target project, not treat the options as additive “size-saving switches”.
+
+## 12.x interface changes and migration reminders
+
+If you upgrade an old project to 12.2.1, a few changes are more likely than the compile-time formatting trade-offs to cause a “sudden failure to compile”:
+
+1. `&lt;fmt/core.h&gt;` no longer provides all of `&lt;fmt/format.h&gt;` by default; it is equivalent to `&lt;fmt/base.h&gt;`. Include `&lt;fmt/format.h&gt;` if you need `fmt::format`, and use `&lt;fmt/base.h&gt;` for the lightweight base API. You can define `FMT_DEPRECATED_HEAVY_CORE` to restore the old behavior, but that is temporary compatibility, not a long-term solution.
+2. `FMT_STRING` becomes a no-op when `FMT_USE_CONSTEVAL` is available. Old code treated it as a required checking switch; now checking relies mainly on `fstring`'s `consteval` constructor. Passing a run-time `const char*` directly still does not work; you need `fmt::runtime`.
+3. The implicit conversion from `fmt::format_string` to `string_view` is deprecated; use `.get()` to get the underlying view. Code that uses `fmt::format_string` as a parameter type usually does not need to change, but check when forwarding internally.
+4. 12.2.0 removed `fmt::say` and deprecated `fmt::join` for `std::initializer_list` and the array version of `vformat_to`; 12.0 also removed a batch of old APIs such as `has_formatter`. Before migrating, check the “Removed/Deprecated” sections of the 12.0 and 12.2.0 ChangeLogs.
+5. If a custom formatter's `parse` was not `constexpr` before, it may fail at the literal format string check after the upgrade; this is not a renaming issue, but a problem exposed as the checking mechanism keeps tightening.
+
+These changes are tied up with compile-time formatting: broader `consteval` support makes checking on the default path stronger, and also forces code that needs run-time flexibility to write `runtime()` explicitly; splitting the headers makes “what exactly is included” clearer, but breaks the old habit of getting the format API indirectly through `&lt;fmt/core.h&gt;`. When upgrading, do not just fix the errors: also confirm that every run-time format string entry point can catch `fmt::format_error`, and choose `format`, `runtime`, or `FMT_COMPILE` separately for hot and cold paths.
+
+## Summary
+
+`FMT_COMPILE` parses a literal format string at compile time into a node tree: `text`, `code_unit`, `field`, `runtime_named_field`, `spec_field`, and `concat`, where fields with a specifier store the already-parsed `formatter` directly in the object. It removes run-time scanning and specifier parsing, but it neither eliminates writers nor applies to every run-time name or a custom parse that is not constexpr; parts it cannot handle statically fall back to `fmt::format`. On fully constant input, `FMT_STATIC_FORMAT` goes further and generates a fixed-length static result. Enabling it is a per-call-site decision among speed, compile time, and binary size; the 12.x header boundaries, `FMT_STRING`, deprecated interfaces, and size options all need to be rechecked when upgrading.
+
+## Exercises
+
+1. Write three loops using `fmt::format("{}", x)`, `fmt::format(fmt::runtime("{}"), x)`, and `fmt::format(FMT_COMPILE("{}"), x)` respectively, with x drawn from 1000 random `double` values, and write the output to a preallocated `memory_buffer`. Under `-O2`, compare time and executable size, and explain which differences come from parsing and which from the floating-point writer.
+2. Call `FMT_COMPILE("{name:&gt;{width}}")` with `fmt::arg`. Inspect the types or debug info generated at compile time and explain why it falls back to run time. Then switch to the `"name"_a` and `"width"_a` literals and try again. Note that in 12.2.1, `"name"_a` with an automatic nested width `{width}` gives the compile error `cannot switch from manual to automatic argument indexing`; `{name}`, `{name:&gt;8}`, and the positional `{0:&gt;{1}}` compile.
+3. Write a custom formatter whose `parse` is not `constexpr`, and call it with `FMT_COMPILE("{}")`, `fmt::format("{}", v)`, and `fmt::format(fmt::runtime("{}"), v)` respectively. Which ones compile? At which layer does the error occur?
+4. Call `str()` and `c_str()` on the result of `FMT_STATIC_FORMAT("{}", 42)`, and use `decltype` or `static_assert` to inspect its size and storage; then change the argument to a run-time variable and observe the compile error.
+5. Choose a small production project and count the translation units that include `&lt;fmt/format.h&gt;` and the call sites that use `FMT_COMPILE`. Concentrate the latter in a few non-template functions, then update the &lt;fmt/core.h&gt; includes and build, recording changes in the number of errors and build time. If you do not have such a project, write a small program with 20 format strings to simulate one.
+</code></pre></figure>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "ch-20", "kind": "body", "start": 235};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

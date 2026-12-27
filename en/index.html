@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{fmt} Explained · Chunked HTML Edition</title>
+<style>
+body{font-family:system-ui,'Segoe UI','Microsoft YaHei',sans-serif;max-width:56rem;margin:3rem auto;padding:0 1.5rem;line-height:1.7;color:#221d19;background:#faf7f0}
+h1{font-size:2.2rem;line-height:1.25;margin-bottom:.4rem} .sub{color:#6d5f54;margin-top:0}
+a{color:#9d3b22} .note{background:#f0e8dc;border-left:4px solid #b9512d;padding:.8rem 1rem;margin:1.6rem 0}
+.toc{list-style:none;padding-left:0;margin-top:1rem} .toc li{margin:.25rem 0}
+.toc .lvl1{font-weight:700;font-size:1.1rem;margin-top:1.4rem} .toc .lvl2{margin-left:1rem;font-weight:600} .toc .lvl3{margin-left:2.3rem;font-size:.9rem} .toc .lvl3 a{color:#66574b;text-decoration:none}
+.toc a{text-decoration:none} .toc a:hover{text-decoration:underline}
+</style></head><body>
+<h1>{fmt} Explained</h1>
+<p class="sub">From Template Metaprogramming to a Modern C++ Formatting Engine</p>
+<div class="note">This is the chunked English HTML edition: each link lets the browser paginate a single chapter, avoiding the tab crash that the full 467-page single page would cause. The merged PDF for the whole book is available from GitHub Release 1e: <a href="https://github.com/MrXie1109/fmt-explained/releases/download/1e/fmt-explained-en.pdf">fmt-explained-en.pdf</a>. To read one chapter at a time, start with <a href="chunks/prelim.html">the cover and front matter</a> or <a href="chunks/toc.html">the table of contents</a>.</div>
+<ol class="toc">
+<li class="lvl1"><a href="chunks/preface.html#preface">Preface: Reading a Library Like a Book</a></li>
+<li class="lvl1"><a href="chunks/guide.html#guide">How to Read: Three Paths and One Test Bench</a></li>
+<li class="lvl1"><a href="chunks/opener-part-1.html#part-1">PART I · Foundations: Templates, Types, and Compile Time</a></li>
+<li class="lvl2"><a href="chunks/ch-01.html#ch-01">Chapter 1 · The Three Dilemmas of Formatting</a></li>
+<li class="lvl3"><a href="chunks/ch-01.html#sec-1-1">1.1 One function, three jobs</a></li>
+<li class="lvl3"><a href="chunks/ch-01.html#sec-1-2">1.2 printf&#x27;s contract is only as good as your memory</a></li>
+<li class="lvl3"><a href="chunks/ch-01.html#sec-1-3">1.3 iostreams: once the types are right</a></li>
+<li class="lvl3"><a href="chunks/ch-01.html#sec-1-4">1.4 The illusion of string concatenation</a></li>
+<li class="lvl3"><a href="chunks/ch-01.html#sec-1-5">1.5 Five axes for evaluating a formatting library</a></li>
+<li class="lvl3"><a href="chunks/ch-01.html#sec-1-6">1.6 {fmt}&#x27;s choice</a></li>
+<li class="lvl3"><a href="chunks/ch-01.html#sec-1-7">1.7 Source coordinates and version</a></li>
+<li class="lvl2"><a href="chunks/ch-02.html#ch-02">Chapter 2 · Types, Values, and Forwarding</a></li>
+<li class="lvl3"><a href="chunks/ch-02.html#sec-2-1">2.1 Expressions have types and value categories</a></li>
+<li class="lvl3"><a href="chunks/ch-02.html#sec-2-2">2.2 Reference collapsing and forwarding references</a></li>
+<li class="lvl3"><a href="chunks/ch-02.html#sec-2-3">2.3 What deduction strips away</a></li>
+<li class="lvl3"><a href="chunks/ch-02.html#sec-2-4">2.4 Leaving the first parameter outside deduction</a></li>
+<li class="lvl3"><a href="chunks/ch-02.html#sec-2-5">2.5 Built-in values are copied; strings and custom objects are referenced</a></li>
+<li class="lvl3"><a href="chunks/ch-02.html#sec-2-6">2.6 The object&#x27;s const and the formatter&#x27;s const</a></li>
+<li class="lvl3"><a href="chunks/ch-02.html#sec-2-7">2.7 A forwarding chain you can run</a></li>
+<li class="lvl2"><a href="chunks/ch-03.html#ch-03">Chapter 3 · Templates, Instantiation, and Specialization</a></li>
+<li class="lvl3"><a href="chunks/ch-03.html#sec-3-1">3.1 Templates are recipes for generating code</a></li>
+<li class="lvl3"><a href="chunks/ch-03.html#sec-3-2">3.2 Two-phase lookup and dependent names</a></li>
+<li class="lvl3"><a href="chunks/ch-03.html#sec-3-3">3.3 The formatter primary template is a “closed door”</a></li>
+<li class="lvl3"><a href="chunks/ch-03.html#sec-3-4">3.4 A complete enum formatter</a></li>
+<li class="lvl3"><a href="chunks/ch-03.html#sec-3-5">3.5 Partial specialization, inheritance, and interface compatibility</a></li>
+<li class="lvl3"><a href="chunks/ch-03.html#sec-3-6">3.6 Why built-in formatters also follow the same protocol</a></li>
+<li class="lvl2"><a href="chunks/ch-04.html#ch-04">Chapter 4 · Parameter Packs, Folds, and Indexing</a></li>
+<li class="lvl3"><a href="chunks/ch-04.html#sec-4-1">4.1 Packs and expansion</a></li>
+<li class="lvl3"><a href="chunks/ch-04.html#sec-4-2">4.2 Where packs can appear</a></li>
+<li class="lvl3"><a href="chunks/ch-04.html#sec-4-3">4.3 From index to element</a></li>
+<li class="lvl3"><a href="chunks/ch-04.html#sec-4-4">4.4 Accessing a group of arguments by index</a></li>
+<li class="lvl3"><a href="chunks/ch-04.html#sec-4-5">4.5 Index sequences: turning one pack into another</a></li>
+<li class="lvl3"><a href="chunks/ch-04.html#sec-4-6">4.6 What is left of a pack at run time</a></li>
+<li class="lvl2"><a href="chunks/ch-05.html#ch-05">Chapter 5 · Type Traits, SFINAE, and Concepts</a></li>
+<li class="lvl3"><a href="chunks/ch-05.html#sec-5-1">5.1 Type traits are compile-time functions</a></li>
+<li class="lvl3"><a href="chunks/ch-05.html#sec-5-2">5.2 SFINAE: substitution failure is not an error</a></li>
+<li class="lvl3"><a href="chunks/ch-05.html#sec-5-3">5.3 void t and the detection idiom</a></li>
+<li class="lvl3"><a href="chunks/ch-05.html#sec-5-4">5.4 type mapper: a compile-time lookup table</a></li>
+<li class="lvl3"><a href="chunks/ch-05.html#sec-5-5">5.5 The arrival of concepts</a></li>
+<li class="lvl3"><a href="chunks/ch-05.html#sec-5-6">5.6 Why type mapper is not rewritten with requires</a></li>
+<li class="lvl2"><a href="chunks/ch-06.html#ch-06">Chapter 6 · constexpr, consteval, and Compile-Time Strings</a></li>
+<li class="lvl3"><a href="chunks/ch-06.html#sec-6-1">6.1 From “constant expressions” to “arbitrary constant evaluation”</a></li>
+<li class="lvl3"><a href="chunks/ch-06.html#sec-6-2">6.2 consteval and “immediate functions”</a></li>
+<li class="lvl3"><a href="chunks/ch-06.html#sec-6-3">6.3 Making constant evaluation end in an error</a></li>
+<li class="lvl3"><a href="chunks/ch-06.html#sec-6-4">6.4 The consteval constructor of fstring</a></li>
+<li class="lvl3"><a href="chunks/ch-06.html#sec-6-5">6.5 The run-time escape hatch and the old FMT STRING</a></li>
+<li class="lvl3"><a href="chunks/ch-06.html#sec-6-6">6.6 Class-type non-type template parameters</a></li>
+<li class="lvl3"><a href="chunks/ch-06.html#sec-6-7">6.7 Compile time is not free</a></li>
+<li class="lvl2"><a href="chunks/ch-07.html#ch-07">Chapter 7 · Reading a Format String at Compile Time</a></li>
+<li class="lvl3"><a href="chunks/ch-07.html#sec-7-1">7.1 A callback-based parser</a></li>
+<li class="lvl3"><a href="chunks/ch-07.html#sec-7-2">7.2 The two brace escapes</a></li>
+<li class="lvl3"><a href="chunks/ch-07.html#sec-7-3">7.3 Why automatic and manual numbering cannot be mixed</a></li>
+<li class="lvl3"><a href="chunks/ch-07.html#sec-7-4">7.4 The compile-time checker: three tables</a></li>
+<li class="lvl3"><a href="chunks/ch-07.html#sec-7-5">7.5 Why invoke parse only checks and keeps no state</a></li>
+<li class="lvl3"><a href="chunks/ch-07.html#sec-7-6">7.6 What compile-time checking can catch</a></li>
+<li class="lvl3"><a href="chunks/ch-07.html#sec-7-7">7.7 A reading exercise in a failed compilation</a></li>
+<li class="lvl2"><a href="chunks/ch-08.html#ch-08">Chapter 8 · Type Erasure, Visitors, and Output Iterators</a></li>
+<li class="lvl3"><a href="chunks/ch-08.html#sec-8-1">8.1 An enum tag and a union</a></li>
+<li class="lvl3"><a href="chunks/ch-08.html#sec-8-2">8.2 basic format arg: a tagged view</a></li>
+<li class="lvl3"><a href="chunks/ch-08.html#sec-8-3">8.3 The special path for custom types</a></li>
+<li class="lvl3"><a href="chunks/ch-08.html#sec-8-4">8.4 Argument view and descriptor</a></li>
+<li class="lvl3"><a href="chunks/ch-08.html#sec-8-5">8.5 The output end: iterators and buffers</a></li>
+<li class="lvl3"><a href="chunks/ch-08.html#sec-8-6">8.6 The exception and no-exception boundary</a></li>
+<li class="lvl3"><a href="chunks/ch-08.html#sec-8-7">8.7 What these trade-offs buy</a></li>
+<li class="lvl1"><a href="chunks/opener-part-2.html#part-2">PART II · Inside {fmt}: Reading the Source</a></li>
+<li class="lvl2"><a href="chunks/ch-09.html#ch-09">Chapter 9 · Meet {fmt}: Design, Versions, and Repository</a></li>
+<li class="lvl3"><a href="chunks/ch-09.html#sec-9-1">9.1 What kind of library this is</a></li>
+<li class="lvl3"><a href="chunks/ch-09.html#sec-9-2">9.2 Version coordinates: where 12.x stands in 2026</a></li>
+<li class="lvl3"><a href="chunks/ch-09.html#sec-9-3">9.3 Where the repository is: four maps</a></li>
+<li class="lvl3"><a href="chunks/ch-09.html#sec-9-4">9.4 Responsibilities of the headers</a></li>
+<li class="lvl3"><a href="chunks/ch-09.html#sec-9-5">9.5 Namespaces, version numbers, and ABI</a></li>
+<li class="lvl3"><a href="chunks/ch-09.html#sec-9-6">9.6 Your first program, two build paths</a></li>
+<li class="lvl3"><a href="chunks/ch-09.html#sec-9-7">9.7 How to read the rest</a></li>
+<li class="lvl2"><a href="chunks/ch-10.html#ch-10">Chapter 10 · The API at a Glance: One Formatting Call</a></li>
+<li class="lvl3"><a href="chunks/ch-10.html#sec-10-1">10.1 The exits at a glance</a></li>
+<li class="lvl3"><a href="chunks/ch-10.html#sec-10-2">10.2 Entries that return a string</a></li>
+<li class="lvl3"><a href="chunks/ch-10.html#sec-10-3">10.3 Writing into existing output</a></li>
+<li class="lvl3"><a href="chunks/ch-10.html#sec-10-4">10.4 Limiting the length and counting only</a></li>
+<li class="lvl3"><a href="chunks/ch-10.html#sec-10-5">10.5 Direct output: print and println</a></li>
+<li class="lvl3"><a href="chunks/ch-10.html#sec-10-6">10.6 The runtime boundary: vformat and format args</a></li>
+<li class="lvl3"><a href="chunks/ch-10.html#sec-10-7">10.7 Error handling and build options</a></li>
+<li class="lvl3"><a href="chunks/ch-10.html#sec-10-8">10.8 The full call chain of one fmt::format</a></li>
+<li class="lvl3"><a href="chunks/ch-10.html#sec-10-9">10.9 Choosing an entry point</a></li>
+<li class="lvl2"><a href="chunks/ch-11.html#ch-11">Chapter 11 · The Format String: A Small Language</a></li>
+<li class="lvl3"><a href="chunks/ch-11.html#sec-11-1">11.1 Syntax of a replacement field</a></li>
+<li class="lvl3"><a href="chunks/ch-11.html#sec-11-2">11.2 Three ways to refer to arguments</a></li>
+<li class="lvl3"><a href="chunks/ch-11.html#sec-11-3">11.3 Syntax and states of the format specifier</a></li>
+<li class="lvl3"><a href="chunks/ch-11.html#sec-11-4">11.4 Alignment, sign, and alternate form</a></li>
+<li class="lvl3"><a href="chunks/ch-11.html#sec-11-5">11.5 Width, precision, and display width</a></li>
+<li class="lvl3"><a href="chunks/ch-11.html#sec-11-6">11.6 The roles of presentation types</a></li>
+<li class="lvl3"><a href="chunks/ch-11.html#sec-11-7">11.7 Type checking in the parser</a></li>
+<li class="lvl2"><a href="chunks/ch-12.html#ch-12">Chapter 12 · The Journey of an Argument: From Parameter Pack to Type Erasure</a></li>
+<li class="lvl3"><a href="chunks/ch-12.html#sec-12-1">12.1 Type tags take four bits</a></li>
+<li class="lvl3"><a href="chunks/ch-12.html#sec-12-2">12.2 How values are stored in the union</a></li>
+<li class="lvl3"><a href="chunks/ch-12.html#sec-12-3">12.3 The two faces of format arg store</a></li>
+<li class="lvl3"><a href="chunks/ch-12.html#sec-12-4">12.4 Bit operations on the descriptor</a></li>
+<li class="lvl3"><a href="chunks/ch-12.html#sec-12-5">12.5 How named arguments are found</a></li>
+<li class="lvl3"><a href="chunks/ch-12.html#sec-12-6">12.6 dynamic format arg store: when it needs to live longer</a></li>
+<li class="lvl3"><a href="chunks/ch-12.html#sec-12-7">12.7 A few practical conclusions from the layout</a></li>
+<li class="lvl2"><a href="chunks/ch-13.html#ch-13">Chapter 13 · Compile-Time Checking: Making Errors Happen Earlier</a></li>
+<li class="lvl3"><a href="chunks/ch-13.html#sec-13-1">13.1 The two identities of format string</a></li>
+<li class="lvl3"><a href="chunks/ch-13.html#sec-13-2">13.2 What happens in the consteval constructor</a></li>
+<li class="lvl3"><a href="chunks/ch-13.html#sec-13-3">13.3 How the checker reuses formatter::parse</a></li>
+<li class="lvl3"><a href="chunks/ch-13.html#sec-13-4">13.4 What is checked at compile time, and what is still checked at run time</a></li>
+<li class="lvl3"><a href="chunks/ch-13.html#sec-13-5">13.5 The lifetime of a check</a></li>
+<li class="lvl3"><a href="chunks/ch-13.html#sec-13-6">13.6 How to read the error messages</a></li>
+<li class="lvl2"><a href="chunks/ch-14.html#ch-14">Chapter 14 · Runtime Dispatch: format_handler and arg_formatter</a></li>
+<li class="lvl3"><a href="chunks/ch-14.html#sec-14-1">14.1 The two entries of vformat to</a></li>
+<li class="lvl3"><a href="chunks/ch-14.html#sec-14-2">14.2 on text, on arg id, on replacement field</a></li>
+<li class="lvl3"><a href="chunks/ch-14.html#sec-14-3">14.3 on format specs: custom first, generic second</a></li>
+<li class="lvl3"><a href="chunks/ch-14.html#sec-14-4">14.4 The visit branches for built-in types</a></li>
+<li class="lvl3"><a href="chunks/ch-14.html#sec-14-5">14.5 context and the character type</a></li>
+<li class="lvl3"><a href="chunks/ch-14.html#sec-14-6">14.6 A call that exercises every branch</a></li>
+<li class="lvl2"><a href="chunks/ch-15.html#ch-15">Chapter 15 · Numbers and Text: The Writer&#x27;s Craft</a></li>
+<li class="lvl3"><a href="chunks/ch-15.html#sec-15-1">15.1 The shape of the write overloads</a></li>
+<li class="lvl3"><a href="chunks/ch-15.html#sec-15-2">15.2 Integer sign, absolute value, and prefix</a></li>
+<li class="lvl3"><a href="chunks/ch-15.html#sec-15-3">15.3 Padding order and zero padding</a></li>
+<li class="lvl3"><a href="chunks/ch-15.html#sec-15-4">15.4 Strings: display columns for width and truncation</a></li>
+<li class="lvl3"><a href="chunks/ch-15.html#sec-15-5">15.5 Characters, booleans, pointers, and null strings</a></li>
+<li class="lvl3"><a href="chunks/ch-15.html#sec-15-6">15.6 Escaping and the debug representation</a></li>
+<li class="lvl2"><a href="chunks/ch-16.html#ch-16">Chapter 16 · Floating Point: Short, Accurate, Fast</a></li>
+<li class="lvl3"><a href="chunks/ch-16.html#sec-16-1">16.1 The shape of binary floating point</a></li>
+<li class="lvl3"><a href="chunks/ch-16.html#sec-16-2">16.2 Where Dragonbox sits in {fmt}</a></li>
+<li class="lvl3"><a href="chunks/ch-16.html#sec-16-3">16.3 Conversions with a precision requirement</a></li>
+<li class="lvl3"><a href="chunks/ch-16.html#sec-16-4">16.4 Sign, non-finite values, and negative zero</a></li>
+<li class="lvl3"><a href="chunks/ch-16.html#sec-16-5">16.5 Locale, grouping, and the decimal point</a></li>
+<li class="lvl3"><a href="chunks/ch-16.html#sec-16-6">16.6 Correctness, testing, and performance</a></li>
+<li class="lvl2"><a href="chunks/ch-17.html#ch-17">Chapter 17 · The formatter Protocol and Extension Points</a></li>
+<li class="lvl3"><a href="chunks/ch-17.html#sec-17-1">17.1 The exact shape of the protocol</a></li>
+<li class="lvl3"><a href="chunks/ch-17.html#sec-17-2">17.2 format as: the lightest adaptation</a></li>
+<li class="lvl3"><a href="chunks/ch-17.html#sec-17-3">17.3 Inheriting a built-in formatter</a></li>
+<li class="lvl3"><a href="chunks/ch-17.html#sec-17-4">17.4 Composing formatters and nested specs</a></li>
+<li class="lvl3"><a href="chunks/ch-17.html#sec-17-5">17.5 When format as is the better choice</a></li>
+<li class="lvl3"><a href="chunks/ch-17.html#sec-17-6">17.6 How compile-time checking works with custom formatters</a></li>
+<li class="lvl2"><a href="chunks/ch-18.html#ch-18">Chapter 18 · Ranges, Tuples, and the Standard Library</a></li>
+<li class="lvl3"><a href="chunks/ch-18.html#sec-18-1">18.1 How ranges look by default</a></li>
+<li class="lvl3"><a href="chunks/ch-18.html#sec-18-2">18.2 The range format spec syntax</a></li>
+<li class="lvl3"><a href="chunks/ch-18.html#sec-18-3">18.3 Parsing and output in range formatter</a></li>
+<li class="lvl3"><a href="chunks/ch-18.html#sec-18-4">18.4 fmt/std.h: the remaining standard library types</a></li>
+<li class="lvl2"><a href="chunks/ch-19.html#ch-19">Chapter 19 · Chrono, Color, and Output Adapters</a></li>
+<li class="lvl3"><a href="chunks/ch-19.html#sec-19-1">19.1 Chrono: another format language</a></li>
+<li class="lvl3"><a href="chunks/ch-19.html#sec-19-2">19.2 Color and text style</a></li>
+<li class="lvl3"><a href="chunks/ch-19.html#sec-19-3">19.3 printf: reusing the new engine for an old language</a></li>
+<li class="lvl3"><a href="chunks/ch-19.html#sec-19-4">19.4 ostream: bringing old types into the new protocol</a></li>
+<li class="lvl3"><a href="chunks/ch-19.html#sec-19-5">19.5 Wide characters and the C interface</a></li>
+<li class="lvl3"><a href="chunks/ch-19.html#sec-19-6">19.6 The operating system&#x27;s file interface</a></li>
+<li class="lvl2"><a href="chunks/ch-20.html#ch-20">Chapter 20 · Compile-Time Formatting and Engineering Trade-offs</a></li>
+<li class="lvl3"><a href="chunks/ch-20.html#sec-20-1">20.1 The FMT COMPILE entry point</a></li>
+<li class="lvl3"><a href="chunks/ch-20.html#sec-20-2">20.2 What a node is</a></li>
+<li class="lvl1"><a href="chunks/opener-part-3.html#part-3">PART III · Build Your Own: A Small {fmt} from Scratch</a></li>
+<li class="lvl2"><a href="chunks/ch-21.html#ch-21">Chapter 21 · Specification, Roadmap, and Test Bench</a></li>
+<li class="lvl3"><a href="chunks/ch-21.html#sec-21-1">21.1 Feature boundaries</a></li>
+<li class="lvl3"><a href="chunks/ch-21.html#sec-21-2">21.2 Choosing the layers</a></li>
+<li class="lvl3"><a href="chunks/ch-21.html#sec-21-3">21.3 Directory layout and toolchain</a></li>
+<li class="lvl3"><a href="chunks/ch-21.html#sec-21-4">21.4 Tests first, implementation second</a></li>
+<li class="lvl2"><a href="chunks/ch-22.html#ch-22">Chapter 22 · The Skeleton: Starting from hello, {}</a></li>
+<li class="lvl3"><a href="chunks/ch-22.html#sec-22-1">22.1 Putting arguments into a single drawer</a></li>
+<li class="lvl3"><a href="chunks/ch-22.html#sec-22-2">22.2 A minimal scan</a></li>
+<li class="lvl3"><a href="chunks/ch-22.html#sec-22-3">22.3 Why it shouldn&#x27;t be just a round of string::replace</a></li>
+<li class="lvl3"><a href="chunks/ch-22.html#sec-22-4">22.4 Pinning down behavior with tests</a></li>
+<li class="lvl3"><a href="chunks/ch-22.html#sec-22-5">22.5 Checklist after the skeleton runs</a></li>
+<li class="lvl2"><a href="chunks/ch-23.html#ch-23">Chapter 23 · The Parser: Two Ways to Read a Format String</a></li>
+<li class="lvl3"><a href="chunks/ch-23.html#sec-23-1">23.1 Define format specs first</a></li>
+<li class="lvl3"><a href="chunks/ch-23.html#sec-23-2">23.2 Reading an argument id</a></li>
+<li class="lvl3"><a href="chunks/ch-23.html#sec-23-3">23.3 The order of specifiers</a></li>
+<li class="lvl3"><a href="chunks/ch-23.html#sec-23-4">23.4 Dynamic width and precision</a></li>
+<li class="lvl3"><a href="chunks/ch-23.html#sec-23-5">23.5 What compile time and runtime share, and where they diverge</a></li>
+<li class="lvl2"><a href="chunks/ch-24.html#ch-24">Chapter 24 · The Argument Store: A Type-Erased Drawer</a></li>
+<li class="lvl3"><a href="chunks/ch-24.html#sec-24-1">24.1 Tags and five drawers</a></li>
+<li class="lvl3"><a href="chunks/ch-24.html#sec-24-2">24.2 arg view and arg store</a></li>
+<li class="lvl3"><a href="chunks/ch-24.html#sec-24-3">24.3 Layout differences from {fmt}</a></li>
+<li class="lvl3"><a href="chunks/ch-24.html#sec-24-4">24.4 The address of a custom type</a></li>
+<li class="lvl3"><a href="chunks/ch-24.html#sec-24-5">24.5 Checking lifetimes once more</a></li>
+<li class="lvl2"><a href="chunks/ch-25.html#ch-25">Chapter 25 · Writing Numbers and Strings</a></li>
+<li class="lvl3"><a href="chunks/ch-25.html#sec-25-1">25.1 Integers: sign and magnitude first</a></li>
+<li class="lvl3"><a href="chunks/ch-25.html#sec-25-2">25.2 Padding, alignment, and zero padding</a></li>
+<li class="lvl3"><a href="chunks/ch-25.html#sec-25-3">25.3 Strings and display width</a></li>
+<li class="lvl3"><a href="chunks/ch-25.html#sec-25-4">25.4 Who writes the output</a></li>
+<li class="lvl2"><a href="chunks/ch-26.html#ch-26">Chapter 26 · Floating Point: Borrowing std::to_chars</a></li>
+<li class="lvl3"><a href="chunks/ch-26.html#sec-26-1">26.1 A floating-point value in the union still carries its width</a></li>
+<li class="lvl3"><a href="chunks/ch-26.html#sec-26-2">26.2 Presentation types</a></li>
+<li class="lvl3"><a href="chunks/ch-26.html#sec-26-3">26.3 Re-laying out the shortest representation: why to chars is not enough</a></li>
+<li class="lvl3"><a href="chunks/ch-26.html#sec-26-4">26.4 Precision, defaults, and uppercase</a></li>
+<li class="lvl3"><a href="chunks/ch-26.html#sec-26-5">26.5 How this compares with Dragonbox</a></li>
+<li class="lvl2"><a href="chunks/ch-27.html#ch-27">Chapter 27 · Custom Types and the Extension Protocol</a></li>
+<li class="lvl3"><a href="chunks/ch-27.html#sec-27-1">27.1 How mini&#x27;s protocol differs from {fmt}</a></li>
+<li class="lvl3"><a href="chunks/ch-27.html#sec-27-2">27.2 The run-time path for custom types</a></li>
+<li class="lvl3"><a href="chunks/ch-27.html#sec-27-3">27.3 Compile-time callability and runtime correctness</a></li>
+<li class="lvl3"><a href="chunks/ch-27.html#sec-27-4">27.4 Why mini does not support format as</a></li>
+<li class="lvl3"><a href="chunks/ch-27.html#sec-27-5">27.5 An alternative to inheritance</a></li>
+<li class="lvl2"><a href="chunks/ch-28.html#ch-28">Chapter 28 · Compile-Time Validation: consteval Format Strings</a></li>
+<li class="lvl3"><a href="chunks/ch-28.html#sec-28-1">28.1 The non-deduced context of format string</a></li>
+<li class="lvl3"><a href="chunks/ch-28.html#sec-28-2">28.2 The consteval constructor</a></li>
+<li class="lvl3"><a href="chunks/ch-28.html#sec-28-3">28.3 The three tables in compile checker</a></li>
+<li class="lvl3"><a href="chunks/ch-28.html#sec-28-4">28.4 The exception for runtime names</a></li>
+<li class="lvl3"><a href="chunks/ch-28.html#sec-28-5">28.5 Positive and negative tests</a></li>
+<li class="lvl3"><a href="chunks/ch-28.html#sec-28-6">28.6 The boundaries and cost of checking</a></li>
+<li class="lvl2"><a href="chunks/ch-29.html#ch-29">Chapter 29 · Named Arguments and Dynamic Argument Storage</a></li>
+<li class="lvl3"><a href="chunks/ch-29.html#sec-29-1">29.1 Two kinds of named arguments</a></li>
+<li class="lvl3"><a href="chunks/ch-29.html#sec-29-2">29.2 The name table and lookup</a></li>
+<li class="lvl3"><a href="chunks/ch-29.html#sec-29-3">29.3 How static names reach the checker</a></li>
+<li class="lvl3"><a href="chunks/ch-29.html#sec-29-4">29.4 Ownership in dynamic format arg store</a></li>
+<li class="lvl3"><a href="chunks/ch-29.html#sec-29-5">29.5 How names interact with format specifications</a></li>
+<li class="lvl2"><a href="chunks/ch-30.html#ch-30">Chapter 30 · Containers and Tuples: An Extension Left to the Reader</a></li>
+<li class="lvl3"><a href="chunks/ch-30.html#sec-30-1">30.1 The four layers of complete range formatting</a></li>
+<li class="lvl3"><a href="chunks/ch-30.html#sec-30-2">30.2 A working, limited range formatter</a></li>
+<li class="lvl3"><a href="chunks/ch-30.html#sec-30-3">30.3 If you keep going: tuples and generics</a></li>
+<li class="lvl3"><a href="chunks/ch-30.html#sec-30-4">30.4 Comparison points with {fmt}</a></li>
+<li class="lvl2"><a href="chunks/ch-31.html#ch-31">Chapter 31 · The Compile-Time Plan: MINI_COMPILE</a></li>
+<li class="lvl3"><a href="chunks/ch-31.html#sec-31-1">31.1 fixed string and  mcf</a></li>
+<li class="lvl3"><a href="chunks/ch-31.html#sec-31-2">31.2 The shape of compiled plan</a></li>
+<li class="lvl3"><a href="chunks/ch-31.html#sec-31-3">31.3 Replay: no scanning, but still type erasure</a></li>
+<li class="lvl3"><a href="chunks/ch-31.html#sec-31-4">31.4 Fallback: when the plan can&#x27;t be used</a></li>
+<li class="lvl3"><a href="chunks/ch-31.html#sec-31-5">31.5 Comparison with FMT COMPILE</a></li>
+<li class="lvl2"><a href="chunks/ch-32.html#ch-32">Chapter 32 · How Much Is Missing: Differences, Tests, and Next Steps</a></li>
+<li class="lvl3"><a href="chunks/ch-32.html#sec-32-1">32.1 An honest difference table</a></li>
+<li class="lvl3"><a href="chunks/ch-32.html#sec-32-2">32.2 Test results and what they mean</a></li>
+<li class="lvl3"><a href="chunks/ch-32.html#sec-32-3">32.3 Performance: one slice on one machine</a></li>
+<li class="lvl3"><a href="chunks/ch-32.html#sec-32-4">32.4 Seven directions to continue in</a></li>
+<li class="lvl3"><a href="chunks/ch-32.html#sec-32-5">32.5 A route for rereading {fmt}</a></li>
+<li class="lvl1"><a href="chunks/opener-appendices.html#appendices">Appendices and Tools</a></li>
+<li class="lvl2"><a href="chunks/app-a.html#app-a">Appendix A · Lab Environment and Reproduction</a></li>
+<li class="lvl3"><a href="chunks/app-a.html#sec-A-1">A.1 Directory layout and versions</a></li>
+<li class="lvl3"><a href="chunks/app-a.html#sec-A-2">A.2 Compiler and C++ examples</a></li>
+<li class="lvl3"><a href="chunks/app-a.html#sec-A-3">A.3 Measured output and probes</a></li>
+<li class="lvl3"><a href="chunks/app-a.html#sec-A-4">A.4 Building the HTML and PDF</a></li>
+<li class="lvl3"><a href="chunks/app-a.html#sec-A-5">A.5 Fonts and licenses</a></li>
+<li class="lvl3"><a href="chunks/app-a.html#sec-A-6">A.6 Minimal troubleshooting checklist</a></li>
+<li class="lvl2"><a href="chunks/app-b.html#app-b">Appendix B · Format Specifier Reference</a></li>
+<li class="lvl3"><a href="chunks/app-b.html#sec-B-1">B.1 Replacement fields</a></li>
+<li class="lvl3"><a href="chunks/app-b.html#sec-B-2">B.2 General format specifiers</a></li>
+<li class="lvl3"><a href="chunks/app-b.html#sec-B-3">B.3 Option meanings</a></li>
+<li class="lvl3"><a href="chunks/app-b.html#sec-B-4">B.4 Presentation types</a></li>
+<li class="lvl3"><a href="chunks/app-b.html#sec-B-5">B.5 Floating-point defaults and the difference from to chars</a></li>
+<li class="lvl3"><a href="chunks/app-b.html#sec-B-6">B.6 String width and precision</a></li>
+<li class="lvl3"><a href="chunks/app-b.html#sec-B-7">B.7 Ranges and chrono ({fmt} only)</a></li>
+<li class="lvl2"><a href="chunks/app-c.html#app-c">Appendix C · {fmt} 12.2.1 API Reference</a></li>
+<li class="lvl3"><a href="chunks/app-c.html#sec-C-1">C.1 Headers</a></li>
+<li class="lvl3"><a href="chunks/app-c.html#sec-C-2">C.2 Returning a string or writing to output</a></li>
+<li class="lvl3"><a href="chunks/app-c.html#sec-C-3">C.3 Arguments and format strings</a></li>
+<li class="lvl3"><a href="chunks/app-c.html#sec-C-4">C.4 Custom formatters</a></li>
+<li class="lvl3"><a href="chunks/app-c.html#sec-C-5">C.5 Compile-time checking and compilation</a></li>
+<li class="lvl3"><a href="chunks/app-c.html#sec-C-6">C.6 Errors, locales, and macros</a></li>
+<li class="lvl2"><a href="chunks/app-d.html#app-d">Appendix D · Selected Exercise Answers</a></li>
+<li class="lvl3"><a href="chunks/app-d.html#sec-D-1">D.1 Part I</a></li>
+<li class="lvl3"><a href="chunks/app-d.html#sec-D-2">D.2 Part II</a></li>
+<li class="lvl3"><a href="chunks/app-d.html#sec-D-3">D.3 Part III</a></li>
+<li class="lvl2"><a href="chunks/app-e.html#app-e">Appendix E · Glossary</a></li>
+<li class="lvl2"><a href="chunks/app-f.html#app-f">Appendix F · Source Map and Further Reading</a></li>
+<li class="lvl3"><a href="chunks/app-f.html#sec-F-1">F.1 Core locations in {fmt}</a></li>
+<li class="lvl3"><a href="chunks/app-f.html#sec-F-2">F.2 mini::fmt locations</a></li>
+<li class="lvl3"><a href="chunks/app-f.html#sec-F-3">F.3 Official documentation and further reading</a></li>
+<li class="lvl3"><a href="chunks/app-f.html#sec-F-4">F.4 Tips for reading the source</a></li>
+<li class="lvl2"><a href="chunks/app-g.html#app-g">Appendix G · The Complete mini::fmt Source</a></li>
+<li class="lvl3"><a href="chunks/app-g.html#sec-G-1">G.1 File header, error handling, and basic configuration</a></li>
+<li class="lvl3"><a href="chunks/app-g.html#sec-G-2">G.2 fixed string, named arguments, and arg wrappers</a></li>
+<li class="lvl3"><a href="chunks/app-g.html#sec-G-3">G.3 The format specs type</a></li>
+<li class="lvl3"><a href="chunks/app-g.html#sec-G-4">G.4 Type mapping</a></li>
+<li class="lvl3"><a href="chunks/app-g.html#sec-G-5">G.5 Public formatter protocol types</a></li>
+<li class="lvl3"><a href="chunks/app-g.html#sec-G-6">G.6 arg view and arg store</a></li>
+<li class="lvl3"><a href="chunks/app-g.html#sec-G-7">G.7 Owning dynamic format arg store</a></li>
+<li class="lvl3"><a href="chunks/app-g.html#sec-G-8">G.8 Format-string parser shared by runtime and compile time</a></li>
+<li class="lvl3"><a href="chunks/app-g.html#sec-G-9">G.9 Compile-time validation</a></li>
+<li class="lvl3"><a href="chunks/app-g.html#sec-G-10">G.10 Runtime parsing, integer and string writers</a></li>
+<li class="lvl3"><a href="chunks/app-g.html#sec-G-11">G.11 Shortest-float normalization and float writers</a></li>
+<li class="lvl3"><a href="chunks/app-g.html#sec-G-12">G.12 format builtin, dynamic specs, and vformat to</a></li>
+<li class="lvl3"><a href="chunks/app-g.html#sec-G-13">G.13 Compile-time format plans</a></li>
+<li class="lvl3"><a href="chunks/app-g.html#sec-G-14">G.14 Public entry points</a></li>
+</ol>
+</body></html>

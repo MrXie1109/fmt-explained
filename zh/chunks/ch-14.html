@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ch-14 · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter" data-chapter="ch-14" data-part="part-2"><span class="anchor" id="ch-14"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART II / CHAPTER 14</span></div><div class="chapter-number" aria-hidden="true">14</div><div class="chapter-heading"><div class="chapter-kicker">第 14 章</div><h1 class="chapter-title"><span class="title-text">运行时分派：format_handler 与 arg_formatter</span></h1><p class="chapter-deck">一次 vformat 的完整控制流：扫描、取参、解析说明符、访问并写出。</p></div><div class="objectives"><div class="objectives-label">本章目标 <span>OBJECTIVES</span></div><ul><li>逐行走读 parse_format_string 配合 format_handler 的运行时路径</li><li>理解自定义类型的 custom 分支为什么先于内置类型处理</li><li>掌握动态宽度/精度、默认格式化和 locale 上下文如何进入 writer</li></ul></div></header><div class="chapter-body"><p>编译期检查器看到的是一条格式串与一组类型；运行期处理器看到的则是同一条格式串与一组已经被擦除的值。<code>parse_format_string</code> 在两者之间复用，只在回调对象上做交换：检查器实现 <code>on_text</code> 为空、<code>on_format_specs</code> 调用临时 formatter 的 <code>parse</code>；<code>format_handler</code> 则真的把文本写进缓冲区、把值交给 writer。这一章把运行期这条路径走完。</p>
+<h2 id="sec-14-1-heading"><span class="anchor-inline" id="sec-14-1"></span><span class="secnum">14.1</span>vformat_to 的两个入口</h2>
+<p>运行期真正干活的函数是 <code>detail::vformat_to(buffer&lt;char&gt;&amp; buf, string_view fmt, format_args args, locale_ref loc)</code>，定义在 <code>format-inl.h:1466-1474</code>。它先构造一个指向缓冲区的 <code>appender</code>，然后处理两种情形：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 14-1</span><span class="listing-caption">运行期入口</span><span class="listing-file">fmt/format-inl.h</span></figcaption><pre tabindex="0"><code><span class="n">FMT_FUNC</span><span class="w"> </span><span class="kt">void</span><span class="w"> </span><span class="n">vformat_to</span><span class="p">(</span><span class="n">buffer</span><span class="o">&lt;</span><span class="kt">char</span><span class="o">&gt;&amp;</span><span class="w"> </span><span class="n">buf</span><span class="p">,</span><span class="w"> </span><span class="n">string_view</span><span class="w"> </span><span class="n">fmt</span><span class="p">,</span><span class="w"> </span><span class="n">format_args</span><span class="w"> </span><span class="n">args</span><span class="p">,</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">                         </span><span class="n">locale_ref</span><span class="w"> </span><span class="n">loc</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">auto</span><span class="w"> </span><span class="n">out</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">appender</span><span class="p">(</span><span class="n">buf</span><span class="p">);</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">fmt</span><span class="p">.</span><span class="n">size</span><span class="p">()</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="mi">2</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="n">equal2</span><span class="p">(</span><span class="n">fmt</span><span class="p">.</span><span class="n">data</span><span class="p">(),</span><span class="w"> </span><span class="s">"{}"</span><span class="p">))</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="n">args</span><span class="p">.</span><span class="n">get</span><span class="p">(</span><span class="mi">0</span><span class="p">).</span><span class="n">visit</span><span class="p">(</span><span class="n">default_arg_formatter</span><span class="o">&lt;</span><span class="kt">char</span><span class="o">&gt;</span><span class="p">{</span><span class="n">out</span><span class="p">});</span>
+<span class="w">  </span><span class="n">parse_format_string</span><span class="p">(</span><span class="n">fmt</span><span class="p">,</span>
+<span class="w">                      </span><span class="n">format_handler</span><span class="o">&lt;&gt;</span><span class="p">{</span><span class="n">parse_context</span><span class="o">&lt;&gt;</span><span class="p">(</span><span class="n">fmt</span><span class="p">),</span><span class="w"> </span><span class="p">{</span><span class="n">out</span><span class="p">,</span><span class="w"> </span><span class="n">args</span><span class="p">,</span><span class="w"> </span><span class="n">loc</span><span class="p">}});</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p><code>&quot;{}&quot;</code> 的两字符特判是一个纯优化：它跳过扫描器、参数编号与说明符解析，直接对第 0 个参数套默认格式。它覆盖了很大比例的日志调用，但语义与通用路径一致：<code>args.get(0)</code> 为空时 visitor 会报 <code>argument not found</code>；自定义类型会走 <code>handle</code> 的默认格式化；宽度、类型等全部为缺省。格式串哪怕多一个空格（<code>&quot;{} &quot;</code>）都会离开这条快速路径，交回扫描器处理。</p>
+<p>通用路径把 <code>format_handler&lt;&gt;{parse_context&lt;&gt;(fmt), {out, args, loc}}</code> 作为回调对象传给 <code>parse_format_string</code>。</p>
+<p>这个处理器是一个聚合体，只有两个成员：<code>parse_ctx</code> 保存扫描位置与自动编号状态，<code>ctx</code> 是 <code>buffered_context&lt;Char&gt;</code>，保存输出、参数视图与 locale。</p>
+<p>没有虚表、没有堆分配、没有 <code>std::function</code>；模板参数 <code>Handler</code> 在编译期确定为 <code>format_handler&lt;Char&gt;</code>，回调调用大多能被内联。</p>
+<h2 id="sec-14-2-heading"><span class="anchor-inline" id="sec-14-2"></span><span class="secnum">14.2</span>on_text、on_arg_id、on_replacement_field</h2>
+<p><code>format_handler</code> 在 <code>format.h:3790-3837</code> 定义，实现的是第 7 章介绍的处理器接口。它把接口的每个动作翻译成一个具体操作：</p>
+<ul>
+<li><code>on_text(begin, end)</code> 调用 <code>copy_noinline&lt;Char&gt;(begin, end, ctx.out())</code>，把两指针之间的字面量区段追加到输出。<code>copy_noinline</code> 对 <code>char</code> 的连续内存段可以在运行时走批量拷贝，避免逐字符循环，也避免把大段内联代码膨胀到每个调用点。</li>
+<li><code>on_arg_id()</code> 调用 <code>parse_ctx.next_arg_id()</code>，处理自动编号并返回编号。</li>
+<li><code>on_arg_id(int id)</code> 调用 <code>parse_ctx.check_arg_id(id)</code> 设置手动编号状态，然后原样返回 <code>id</code>。</li>
+<li><code>on_arg_id(name)</code> 调用 <code>parse_ctx.check_arg_id(name)</code> 关掉自动编号，再通过 <code>ctx.arg_id(name)</code> 在参数存储里查名字；找不到（-1）就报 <code>argument not found</code>。</li>
+<li><code>on_replacement_field(id, ...)</code> 不考虑说明符，直接用默认格式把参数写出：<code>ctx.arg(id).visit(default_arg_formatter&lt;Char&gt;{ctx.out()})</code>。<code>default_arg_formatter</code> 对内置类型调用 <code>write&lt;Char&gt;(out, value)</code>（空的 <code>format_specs</code>），对 <code>handle</code> 则用空的 <code>parse_context</code> 与没有参数的 <code>context</code> 调用自定义 formatter，确保“没有说明符”意味着默认格式。</li>
+<li><code>on_error(message)</code> 直接转到 <code>report_error</code>，运行时抛出 <code>fmt::format_error</code>。</li>
+</ul>
+<p><code>default_arg_formatter</code>（<code>format.h:3684-3705</code>）的 <code>handle</code> 分支有一个值得注意的细节：它构造的 <code>format_ctx</code> 参数列表为空，locale 也为空。默认格式化不应当受到调用者传入的 locale 影响；需要 locale 的格式必须写出 <code>L</code> 说明符，并走 <code>arg_formatter</code> 那条带 locale 的路径。字符串、整数、浮点走的是 <code>detail::write</code> 的默认重载，而不是 <code>arg_formatter</code> 里那个带 <code>specs</code> 的版本。</p>
+<h2 id="sec-14-3-heading"><span class="anchor-inline" id="sec-14-3"></span><span class="secnum">14.3</span>on_format_specs：先自定义，后通用</h2>
+<p>带冒号的字段进入 <code>on_format_specs(id, begin, end)</code>。这一段代码几乎就是整台运行期引擎的缩影：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 14-2</span><span class="listing-caption">说明符路径的核心分叉</span><span class="listing-file">fmt/format.h:3812-3834（简化）</span></figcaption><pre tabindex="0"><code><span class="k">auto</span><span class="w"> </span><span class="n">arg</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ctx</span><span class="p">.</span><span class="n">arg</span><span class="p">(</span><span class="n">id</span><span class="p">);</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="n">arg</span><span class="p">)</span><span class="w"> </span><span class="n">report_error</span><span class="p">(</span><span class="s">"argument not found"</span><span class="p">);</span>
+
+<span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">arg</span><span class="p">.</span><span class="n">format_custom</span><span class="p">(</span><span class="n">begin</span><span class="p">,</span><span class="w"> </span><span class="n">parse_ctx</span><span class="p">,</span><span class="w"> </span><span class="n">ctx</span><span class="p">))</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="n">parse_ctx</span><span class="p">.</span><span class="n">begin</span><span class="p">();</span>
+
+<span class="k">auto</span><span class="w"> </span><span class="n">specs</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">dynamic_format_specs</span><span class="o">&lt;</span><span class="n">Char</span><span class="o">&gt;</span><span class="p">();</span>
+<span class="n">begin</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">parse_format_specs</span><span class="p">(</span><span class="n">begin</span><span class="p">,</span><span class="w"> </span><span class="n">end</span><span class="p">,</span><span class="w"> </span><span class="n">specs</span><span class="p">,</span><span class="w"> </span><span class="n">parse_ctx</span><span class="p">,</span><span class="w"> </span><span class="n">arg</span><span class="p">.</span><span class="n">type</span><span class="p">());</span>
+<span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">specs</span><span class="p">.</span><span class="n">dynamic</span><span class="p">())</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">handle_dynamic_spec</span><span class="p">(</span><span class="n">specs</span><span class="p">.</span><span class="n">dynamic_width</span><span class="p">(),</span><span class="w"> </span><span class="n">specs</span><span class="p">.</span><span class="n">width</span><span class="p">,</span><span class="w"> </span><span class="n">specs</span><span class="p">.</span><span class="n">width_ref</span><span class="p">,</span>
+<span class="w">                      </span><span class="n">ctx</span><span class="p">);</span>
+<span class="w">  </span><span class="n">handle_dynamic_spec</span><span class="p">(</span><span class="n">specs</span><span class="p">.</span><span class="n">dynamic_precision</span><span class="p">(),</span><span class="w"> </span><span class="n">specs</span><span class="p">.</span><span class="n">precision</span><span class="p">,</span>
+<span class="w">                      </span><span class="n">specs</span><span class="p">.</span><span class="n">precision_ref</span><span class="p">,</span><span class="w"> </span><span class="n">ctx</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="n">arg</span><span class="p">.</span><span class="n">visit</span><span class="p">(</span><span class="n">arg_formatter</span><span class="o">&lt;</span><span class="n">Char</span><span class="o">&gt;</span><span class="p">{</span><span class="n">ctx</span><span class="p">.</span><span class="n">out</span><span class="p">(),</span><span class="w"> </span><span class="n">specs</span><span class="p">,</span><span class="w"> </span><span class="n">ctx</span><span class="p">.</span><span class="n">locale</span><span class="p">()});</span>
+<span class="k">return</span><span class="w"> </span><span class="n">begin</span><span class="p">;</span>
+</code></pre></figure>
+<p><code>ctx.arg(id)</code> 可能返回空参数；这一路径报 <code>argument not found</code>。</p>
+<p>接着先尝试 <code>arg.format_custom(begin, parse_ctx, ctx)</code>。</p>
+<p>如果参数的类型是 <code>custom_type</code>，这个函数会构造具体类型的 formatter、把说明符交给它的 <code>parse</code>、然后调用 <code>format</code>，最终把 <code>parse_ctx</code> 推进到说明符结束的 <code>}</code>。</p>
+<p>它返回 <code>true</code>，外层的 <code>on_format_specs</code> 直接返回 <code>parse_ctx.begin()</code>，不再走通用解析器。</p>
+<p>源码在分支上方写了一句注释：“Not using a visitor for custom types gives better codegen.” 原因很实际：自定义类型的 formatter 持有它自己的解析状态，泛型 <code>parse_format_specs</code> 只会生成一份 <code>format_specs</code>，无法表达任意用户定义的语法；让每个类型走自己的路径，也能少一次对 <code>handle</code> 的访问者间接调用。</p>
+<p>如果类型不是 custom，或者 <code>format_custom</code> 返回 false，就进入通用说明符解析。</p>
+<p><code>parse_format_specs</code> 收到的最后一个参数是 <code>arg.type()</code>，它据此检查各选项是否适用于该类型。</p>
+<p>初值 <code>dynamic_format_specs&lt;Char&gt;()</code> 中 <code>width=0</code>、<code>precision=-1</code>、宽度/精度引用为空、<code>dynamic()</code> 为 false；解析可能把静态数字填入 <code>width</code>/<code>precision</code>，也可能只记录一个 <code>arg_ref</code> 并把标志置为动态。</p>
+<p>随后 <code>handle_dynamic_spec</code> 为每个动态引用查参数、要求整数、做范围检查，然后把结果写回 <code>specs.width</code> 或 <code>specs.precision</code>。</p>
+<p>动态说明符的值在此时才解析，而不是在 <code>parse_format_specs</code> 内解析。</p>
+<p>这样解析函数只依赖格式串与参数类型，不需要参数值，从而既能用于编译期检查，也能用于编译期固化的 <code>FMT_COMPILE</code> 路径。</p>
+<p>运行期把它转换成实际数值只是后处理的一小步。<code>handle_dynamic_spec</code> 的 visitor <code>dynamic_spec_getter</code> 对整数返回 <code>ullong</code>，负数转为 <code>~0ull</code> 后自然超出范围；非整数参数无法通过 visitor 的类型约束，运行时会报 <code>width/precision is not integer</code>。</p>
+<p>编译期已经检查过整数类型的地方，运行期仍要检查值范围，因为值在编译期并不知道。</p>
+<p>最后 <code>arg.visit(arg_formatter&lt;Char&gt;{ctx.out(), specs, ctx.locale()})</code> 根据参数标签选择 <code>arg_formatter</code> 的内置重载。</p>
+<p><code>arg_formatter</code> 对内置类型调用 <code>detail::write&lt;Char&gt;(out, value, specs, locale)</code>，对 <code>handle</code> 定义了一个空的重载，因为自定义类型已经在上面的分支中处理过了（<code>format.h:3709-3725</code>）。</p>
+<p><code>return begin</code> 把说明符结束位置交还给扫描器，后者检查该位置是否是 <code>}</code>，再继续扫描后面的文本。</p>
+<h2 id="sec-14-4-heading"><span class="anchor-inline" id="sec-14-4"></span><span class="secnum">14.4</span>内置类型的 visit 分支</h2>
+<p><code>basic_format_arg::visit</code> 的每个 <code>case</code> 都调用 visitor 的同一个模板参数，但实参类型不同。</p>
+<p>对 <code>arg_formatter</code> 而言，<code>int</code>、<code>unsigned</code>、<code>long long</code> 等分别实例化 <code>operator()&lt;int&gt;</code>、<code>operator()&lt;unsigned&gt;</code> 等版本，并在其中调用 <code>write</code> 的对应重载。</p>
+<p><code>double</code> 调用浮点 writer，<code>const char*</code> 与 <code>basic_string_view</code> 走字符串 writer，<code>void*</code> 走指针 writer。</p>
+<p><code>handle</code> 分支调用的是 <code>operator()(handle)</code>，对它来说什么也不做；这个空实现不是遗漏，而是为了避免为 <code>handle</code> 生成一套不可能的通用 writer 路径。</p>
+<p><code>visit</code> 的 <code>switch</code> 依赖 <code>type_</code> 与 <code>value_</code> 一致：<code>value_</code> 的实际活跃成员必须与标签对应。</p>
+<p>这个不变量由构造函数维护：<code>basic_format_arg(T&amp;&amp; val)</code> 同时初始化 <code>value_(val)</code> 与 <code>type_(stored_type_constant&lt;T, Context&gt;::value)</code>；<code>value</code> 的构造函数根据同样的映射选择成员。</p>
+<p>运行期下标取参只会复制一个已经配好对的对象，不会任意改标签。因此 <code>visit</code> 里不需要再做类型检查，只需按 <code>case</code> 读取联合体成员。</p>
+<p><code>is_builtin&lt;T&gt;</code> 控制 <code>arg_formatter</code> 与 <code>default_arg_formatter</code> 哪些重载参与；当 <code>FMT_BUILTIN_TYPES=0</code> 时，只有 <code>int</code> 仍被视为内置，其他算术类型通过自定义协议进入，库的体积会小一些，但每次调用的间接层数增加。这个配置的存在说明“内置类型走联合体、自定义类型走函数指针”的分界并非只由语言类型决定，还受构建选项影响。</p>
+<h2 id="sec-14-5-heading"><span class="anchor-inline" id="sec-14-5"></span><span class="secnum">14.5</span>context 与字符类型</h2>
+<p><code>format_handler&lt;Char&gt;</code> 的 <code>ctx</code> 类型是 <code>buffered_context&lt;Char&gt;</code>：当 <code>Char</code> 为 <code>char</code> 时它就是 <code>context</code>，内部是 <code>appender</code>（写 <code>buffer&lt;char&gt;</code>），当 <code>Char</code> 为宽字符时是 <code>generic_context&lt;appender,wchar_t&gt;</code>。</p>
+<p>这个设计把窄/宽字符两条路径统一到同一个处理器模板上；<code>parse_context&lt;Char&gt;</code> 同样参数化字符类型。</p>
+<p><code>arg_formatter&lt;Char&gt;</code> 对 <code>Char</code> 的 writer 也按同一字符类型实例化，所以格式化宽字符串时不会先转成 UTF-8 再转回去。</p>
+<p><code>context</code> 还保存 <code>format_args args_</code> 与 <code>locale_ref loc_</code>。</p>
+<p><code>arg(id)</code>、<code>arg(name)</code>、<code>arg_id(name)</code> 分别转发到参数视图的查找；<code>out()</code> 返回当前的 <code>appender</code>。</p>
+<p><code>generic_context&lt;OutputIt,Char&gt;</code> 额外允许任意输出迭代器，使 <code>format_to</code> 的泛型路径也能复用同一 handler。</p>
+<p>对于 <code>Char=char</code> 且输出是 <code>appender</code> 的常见情况，<code>context</code> 是专门化的短路径（<code>base.h:2630-2665</code> 附近）。</p>
+<p>locale 的生命周期也在这里可见：<code>format</code> 的 locale 重载把 <code>locale_ref</code> 存进 handler；<code>arg_formatter</code> 每次构造时读取 <code>ctx.locale()</code> 并复制到 visitor。writer 用 locale 做数字分组、小数点等本地化操作；默认格式路径使用空的 <code>locale_ref</code>，所以不受其影响。这个结构让 locale 选择成为一次调用范围内的事实，而不是一个可能被其它代码修改的全局流状态。</p>
+<h2 id="sec-14-6-heading"><span class="anchor-inline" id="sec-14-6"></span><span class="secnum">14.6</span>一次带所有分支的调用</h2>
+<p>下面这个调用故意在最后混用了命名引用与自动编号：前四步会正常进行，第 5 步会失败。要看完整成功流程，可按第 5 步所说把第三个字段改成 <code>{2:?}</code>。</p>
+<p><code>fmt::format(&quot;{name:&gt;{width}}@{:?}&quot;, fmt::arg(&quot;name&quot;, std::string(&quot;中&quot;)), fmt::arg(&quot;width&quot;, 6), &quot;a\nb&quot;)</code> 的运行期流程是：</p>
+<ol>
+<li>参数存储构造出三个参数：前两个带有名字表，第三个是普通参数；<code>count_named_args</code> 为 2，<code>NUM_NAMED_ARGS</code> 的计数与描述符中的命名位都已设好。</li>
+<li>扫描器读到第一个 <code>{name</code>，调用 <code>format_handler::on_arg_id(&quot;name&quot;)</code>，查名字表得到下标 0；<code>parse_ctx.check_arg_id(name)</code> 关掉自动编号。</li>
+<li><code>on_format_specs</code> 解析 <code>&gt;{width}</code>：<code>&gt;</code> 设右对齐；<code>{width}</code> 解析为动态宽度引用；<code>handle_dynamic_spec</code> 用名字 <code>width</code> 查表，取到下标 1 的 int，写入宽度 6。</li>
+<li>第一个参数是 <code>std::string</code>，映射为 <code>string_type</code>，<code>visit</code> 走字符串 writer，按显示宽度补足到 6 列，再输出 <code>@</code>。</li>
+<li>第三个字段 <code>{}</code> 之前已经进入手动模式，若此时有自动 <code>{}</code> 会报错；这个例子里的第三个字段 <code>{:?}</code> 没有参数编号，所以它会被视为自动编号并触发“manual to automatic”的错误。把它改成 <code>{2:?}</code> 才能合法。</li>
+</ol>
+<p>最后这一点正好展示了 runtime 解析器的状态机与编译期检查器的一致性：错误时机可能不同，规则相同。把 <code>{2:?}</code> 换上后，<code>on_arg_id(2)</code> 会调用 <code>check_arg_id(2)</code>，此时已经处于手动模式，编号合法；<code>parse_format_specs</code> 的 <code>?</code> 对字符串有效，writer 输出带引号与转义的 <code>&quot;a\nb&quot;</code>。每一步都不需要知道完整类型，只需要 <code>value</code> 的标签、<code>formatter</code> 的 <code>parse</code> 与 writer。</p>
+<aside class="callout callout-note"><div class="callout-head"><span class="callout-kind">note<span class="callout-dot">·</span>旁注</span><span class="callout-title">为什么不是先 parse 再 visit
+自定义类型的说明符可以有自己的语法，例如 chrono 的日期时间模式、range 的嵌套 spec、颜色的样式串。通用解析器不可能预先知道这些语法。<code>on_format_specs</code> 先把说明符交给自定义 formatter，就是把这部分决定权还给类型；内置类型才走通用的 <code>parse_format_specs</code>。</span></div><div class="callout-body"></div></aside>
+<h2 id="sec-14-u7-heading" class="unnumbered"><span class="anchor-inline" id="sec-14-u7"></span>本章小结</h2>
+<p>一次运行期 <code>vformat_to</code> 只有两条路：<code>&quot;{}&quot;</code> 的快速路径，以及 <code>parse_format_string</code> 驱动的 <code>format_handler</code> 通用路径。</p>
+<p>通用路径中，字面量按区间拷贝，自动/手动编号由 <code>parse_context</code> 维护；无说明符字段走 <code>default_arg_formatter</code>，有说明符字段先尝试自定义 <code>format_custom</code>，再由通用解析器生成 <code>format_specs</code>、解析动态宽度与精度，最后用 <code>arg_formatter</code> 的 visitor 分派给对应 writer。</p>
+<p><code>format_handler</code> 保持为一个没有虚函数的栈上对象，使模板化的回调与内联成为可能。</p>
+<h2 id="sec-14-u8-heading" class="unnumbered"><span class="anchor-inline" id="sec-14-u8"></span>思考与练习</h2>
+<ol>
+<li>用 <code>fmt::vformat</code> 构造一个 <code>&quot;{}&quot;</code> 的调用，与一个 <code>&quot;{:}&quot;</code> 的调用比较行为。为什么后者不会命中快速路径？它们在空说明符上的结果一样吗？</li>
+<li>把 <code>fmt::format(&quot;{name:&gt;{width}}@{:?}&quot;, ...)</code> 改为合法的 <code>{2:?}</code>，然后运行时故意把 <code>width</code> 传成 <code>-1</code> 或字符串，记录抛出的异常消息。跳过 compile-time 检查后，错误来自哪一层？</li>
+<li>读 <code>default_arg_formatter::handle</code> 与 <code>arg_formatter::operator()(handle)</code> 的区别，解释为什么重载了 <code>handle</code> 的 <code>arg_formatter</code> 反而什么也不做。</li>
+<li>如果 <code>format_handler::on_text</code> 不调用 <code>copy_noinline</code>，而是逐字符循环写 <code>appender</code>，语义与性能分别会怎样变化？为什么有些格式化库选择逐字符写？</li>
+<li>在 <code>format_handler</code> 中，若 <code>parse_format_specs</code> 返回的位置不是 <code>}</code>，错误由谁报告？如果自定义 formatter 的 <code>parse</code> 返回过早，错误会出现在哪里？</li>
+</ol>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "ch-14", "kind": "body", "start": 117};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

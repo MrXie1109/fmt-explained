@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ch-05 · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter" data-chapter="ch-05" data-part="part-1"><span class="anchor" id="ch-05"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART I / CHAPTER 05</span></div><div class="chapter-number" aria-hidden="true">05</div><div class="chapter-heading"><div class="chapter-kicker">第 5 章</div><h1 class="chapter-title"><span class="title-text">类型特征、SFINAE 与 concepts</span></h1><p class="chapter-deck">从 is_formattable 到 requires：如何在不产生硬错误的情况下询问一个类型会不会格式化。</p></div><div class="objectives"><div class="objectives-label">本章目标 <span>OBJECTIVES</span></div><ul><li>读懂 integral_constant、enable_if、void_t 与检测惯用法</li><li>了解 C++20 concepts 如何改写约束的写法与诊断</li><li>读懂 {fmt} 的 type_mapper、has_formatter 与 is_formattable</li></ul></div></header><div class="chapter-body"><p>“这个类型能不能格式化？”听上去像一个运行期才需要回答的问题，{fmt} 却要在编译期反复问它。<code>fmt::format(&quot;{:d}&quot;, &quot;text&quot;)</code> 应当被拒绝，而 <code>fmt::format(&quot;{}&quot;, my_type{})</code> 在没有写 <code>formatter</code> 时也应当被拒绝。拒绝的方式不能是硬邦邦地在库内部触发一个静态断言，否则用户只想检测一下都会编译失败。这里用的是 C++ 模板元编程里最古老也最实用的一对工具：类型特征与替换失败。</p>
+<p>这一章会从 <code>std::integral_constant</code> 与 <code>enable_if</code> 讲起，经过 <code>void_t</code> 和检测惯用法，最后走到 C++20 concepts 以及 {fmt} 的 <code>type_mapper</code>。这些术语看起来很“元”，实际做的事相当朴素：在编译期做一次分情况讨论。</p>
+<h2 id="sec-5-1-heading"><span class="anchor-inline" id="sec-5-1"></span><span class="secnum">5.1</span>类型特征就是编译期的函数</h2>
+<p><code>std::is_integral&lt;T&gt;</code> 不是运行期函数，它的 <code>::value</code> 是一个 <code>constexpr bool</code>。<code>std::integral_constant&lt;T, V&gt;</code> 把“一个类型与一个值”包成类型，<code>bool_constant&lt;V&gt;</code> 是它的别名。于是模板可以拿这个结果做参数、做特化选择、做 <code>static_assert</code>。</p>
+<p>标准库里的 <code>remove_reference</code>、<code>decay</code>、<code>is_constructible</code> 都是同一类工具。它们不给运行时增加一条指令，只提供类型级别的问题与答案。写库的人之所以频繁自己定义 traits，是因为标准库不知道你的领域规则。例如“这是一个字符串类型”没有一个放之四海皆准的答案：<code>std::string</code>、<code>std::string_view</code>、<code>folly::fbstring</code>、某个嵌入式工程里的 <code>small_string</code> 都可以是，但它们之间没有共同基类，只有成员函数上的相似性。</p>
+<p>{fmt} 也是用成员函数来猜的。<code>is_std_string_like&lt;T&gt;</code> 检测 <code>T</code> 上是否存在 <code>find_first_of(value_type, size_t)</code>，以及 <code>data()</code> 是否可转换为指向 <code>value_type</code> 的指针（<code>base.h:431-441</code>）。这是结构化的鸭子类型：不要求继承，只看接口。它有一定不确定性——一个恰好提供了同名成员的类型会被误判——但在这个边界上很实用，而且把一个类型误判为字符串通常比把它当自定义类型更符合调用者期待。</p>
+<h2 id="sec-5-2-heading"><span class="anchor-inline" id="sec-5-2"></span><span class="secnum">5.2</span>SFINAE：替换失败不是错误</h2>
+<p>SFINAE 是“Substitution Failure Is Not An Error”的缩写。模板实参替换到函数签名或返回类型里失败时，只要失败发生在直接上下文，这个候选会被安静地从重载集中拿掉，而不是让整个程序报错。典型的例子：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 5-1</span><span class="listing-caption">enable_if 控制重载是否参与</span><span class="listing-file">sfinae.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;type_traits&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code>
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">T</span><span class="p">,</span>
+<span class="w">          </span><span class="n">std</span><span class="o">::</span><span class="n">enable_if_t</span><span class="o">&lt;</span><span class="n">std</span><span class="o">::</span><span class="n">is_integral_v</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="kt">int</span><span class="o">&gt;</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="o">&gt;</span>
+<span class="kt">void</span><span class="w"> </span><span class="n">describe</span><span class="p">(</span><span class="n">T</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="cm">/* integer */</span><span class="w"> </span><span class="p">}</span>
+
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">T</span><span class="p">,</span>
+<span class="w">          </span><span class="n">std</span><span class="o">::</span><span class="n">enable_if_t</span><span class="o">&lt;</span><span class="n">std</span><span class="o">::</span><span class="n">is_floating_point_v</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="kt">int</span><span class="o">&gt;</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="o">&gt;</span>
+<span class="kt">void</span><span class="w"> </span><span class="n">describe</span><span class="p">(</span><span class="n">T</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="cm">/* floating point */</span><span class="w"> </span><span class="p">}</span>
+</code></pre></figure>
+<p>两个重载的签名长得一样，但非类型模板参数 <code>int = 0</code> 的前置条件不同。调用 <code>describe(42)</code> 时，第一个替换成功，第二个在替换 <code>enable_if_t&lt;false, int&gt;</code> 时没有 <code>type</code>，这个候选直接消失。调用 <code>describe(&quot;hi&quot;)</code> 时两个都失败，编译器报告“没有匹配的函数”——这是调用点本来就应该得到的诊断。</p>
+<p>{fmt} 为了少写一些 <code>std::enable_if_t&lt;...&gt;</code>，定义了 <code>FMT_ENABLE_IF(...)</code> 宏（<code>base.h:349-351</code>），展开后就是一个带默认值的 <code>int</code> 非类型参数。它的一个细节是额外包了一层圆括号，并在开头的注释中提到 MSVC 的解析问题。库代码里这种为编译器缺陷绕路的痕迹很多，读的时候不必把它们都理解为设计本身。</p>
+<p>SFINAE 只在直接上下文里生效。把失败藏进一个函数体，或者在一个非立即实例化的类模板成员函数体里触发错误，编译器不会把它当作替换失败。一个常见错误如下：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 5-2</span><span class="listing-caption">不是 SFINAE 失败，而是硬错误</span><span class="listing-file">hard-error.cpp</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">T</span><span class="o">&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="k">auto</span><span class="w"> </span><span class="n">bad</span><span class="p">(</span><span class="n">T</span><span class="w"> </span><span class="n">t</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="k">decltype</span><span class="p">(</span><span class="n">t</span><span class="p">.</span><span class="n">no_such_member</span><span class="p">())</span><span class="w"> </span><span class="p">{</span><span class="w">   </span><span class="c1">// 这里失败可以被 SFINAE 接住</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">t</span><span class="p">.</span><span class="n">value</span><span class="p">();</span><span class="w">                              </span><span class="c1">// 但函数体里的失败不会被接住</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>前一行返回类型里的 <code>no_such_member</code> 属于直接上下文，会被安静地排除；函数体里的 <code>value()</code> 只有在函数被实例化时才检查，那时已经太晚。写检测代码时，把要问的表达式尽量放进 <code>decltype</code> 或 <code>noexcept</code> 这类不求值的语境，是避免硬错误的关键。</p>
+<h2 id="sec-5-3-heading"><span class="anchor-inline" id="sec-5-3"></span><span class="secnum">5.3</span>void_t 与检测惯用法</h2>
+<p><code>std::void_t&lt;T...&gt;</code> 是一个永远得到 <code>void</code> 的别名模板；它自己不检查任何东西；妙处在于：当模板实参无法形成时，<code>void_t</code> 的特化会被排除。标准检测惯用法利用这一点：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 5-3</span><span class="listing-caption">检测一个成员是否存在</span><span class="listing-file">has-value.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;type_traits&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;utility&gt;</span>
+
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">T</span><span class="p">,</span><span class="w"> </span><span class="k">typename</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kt">void</span><span class="o">&gt;</span>
+<span class="k">struct</span><span class="w"> </span><span class="nc">has_value</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">false_type</span><span class="w"> </span><span class="p">{};</span>
+
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">T</span><span class="o">&gt;</span>
+<span class="k">struct</span><span class="w"> </span><span class="nc">has_value</span><span class="o">&lt;</span><span class="n">T</span><span class="p">,</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">void_t</span><span class="o">&lt;</span><span class="k">decltype</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">declval</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;</span><span class="p">().</span><span class="n">value</span><span class="p">())</span><span class="o">&gt;&gt;</span>
+<span class="w">    </span><span class="o">:</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">true_type</span><span class="w"> </span><span class="p">{};</span>
+</code></pre></figure>
+<p>主模板的第二个参数默认是 <code>void</code>。如果 <code>T</code> 有成员 <code>value()</code>，偏特化里 <code>void_t</code> 得到 <code>void</code>，与默认参数匹配，偏特化被选择，结果为 <code>true_type</code>；否则偏特化被排除，落到主模板，结果为 <code>false_type</code>。<code>std::declval&lt;T&gt;()</code> 只用于构造表达式，不要求 <code>T</code> 默认可构造。这里检测的是“能否调用 <code>value()</code>”，而不是“成员指针是否存在”，对重载、继承、模板成员函数都更通用。</p>
+<p>{fmt} 用类似的表达做 <code>has_formatter</code>，只是检测的表达式换成了 <code>formatter&lt;U, Char&gt;().format(*p, *ctx)</code>。这个检测还顺带验证了 <code>format</code> 的调用形式与返回类型是否能被接受；如果用户 formatter 写错，比如 <code>format</code> 少了一个参数，SFINAE 可能让它看起来像“这个类型没有 formatter”，诊断信息便会指向 <code>is_formattable</code> 的结果，而不是 formatter 内部。这是检测惯用法的常见代价：简单的问题容易回答，复杂的错误会被压缩成布尔值。</p>
+<p><code>is_contiguous</code> 也用了同一套路：它检测类型是否有 <code>data()</code>、<code>size()</code>、<code>operator[](size_t)</code>（<code>base.h:494-500</code>），用来判断一个容器能否被批量写入的优化路径利用。</p>
+<p>公开定义 <code>fmt::is_contiguous&lt;T&gt;</code> 在 <code>base.h:621</code>，允许用户特化；容器拥有这三个接口并不总是意味着它实际连续（比如 <code>std::deque</code> 有 <code>operator[]</code> 却没有 <code>data()</code>，因此不会误判），但一个自定义类型如果提供这三个成员又撒谎说连续，库也只能信任它。</p>
+<h2 id="sec-5-4-heading"><span class="anchor-inline" id="sec-5-4"></span><span class="secnum">5.4</span>type_mapper：一张编译期的查表</h2>
+<p>现在看 {fmt} 如何把任意实参类型变成有限的内置类别或自定义类型。它在 <code>base.h:1161-1211</code> 定义 <code>type_mapper&lt;Char&gt;</code>，其中是一串重载的静态 <code>map</code> 声明，每个声明只用于 <code>decltype</code>：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 5-4</span><span class="listing-caption">type_mapper 的一部分（有删减）</span><span class="listing-file">fmt/base.h</span></figcaption><pre tabindex="0"><code><span class="k">static</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">map</span><span class="p">(</span><span class="kt">signed</span><span class="w"> </span><span class="kt">char</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="kt">int</span><span class="p">;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="k">static</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">map</span><span class="p">(</span><span class="kt">unsigned</span><span class="w"> </span><span class="kt">char</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="kt">unsigned</span><span class="p">;</span>
+<span class="k">static</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">map</span><span class="p">(</span><span class="kt">short</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="kt">int</span><span class="p">;</span>
+<span class="k">static</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">map</span><span class="p">(</span><span class="kt">int</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="kt">int</span><span class="p">;</span>
+<span class="k">static</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">map</span><span class="p">(</span><span class="kt">bool</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="kt">bool</span><span class="p">;</span>
+<span class="k">static</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">map</span><span class="p">(</span><span class="kt">float</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="kt">float</span><span class="p">;</span>
+<span class="k">static</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">map</span><span class="p">(</span><span class="kt">double</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="kt">double</span><span class="p">;</span>
+<span class="k">static</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">map</span><span class="p">(</span><span class="kt">long</span><span class="w"> </span><span class="kt">double</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="kt">long</span><span class="w"> </span><span class="kt">double</span><span class="p">;</span>
+<span class="k">static</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">map</span><span class="p">(</span><span class="n">Char</span><span class="o">*</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">Char</span><span class="o">*</span><span class="p">;</span>
+<span class="k">static</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">map</span><span class="p">(</span><span class="kt">void</span><span class="o">*</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="kt">void</span><span class="o">*</span><span class="p">;</span>
+<span class="k">static</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">map</span><span class="p">(</span><span class="n">nullptr_t</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="kt">void</span><span class="o">*</span><span class="p">;</span>
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">T</span><span class="p">,</span><span class="w"> </span><span class="k">typename</span><span class="w"> </span><span class="nc">C</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">char_t</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;</span><span class="p">,</span>
+<span class="w">          </span><span class="n">FMT_ENABLE_IF</span><span class="p">(</span><span class="o">!</span><span class="n">std</span><span class="o">::</span><span class="n">is_pointer</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;::</span><span class="n">value</span><span class="p">)</span><span class="o">&gt;</span>
+<span class="k">static</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">map</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">T</span><span class="o">&amp;</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">conditional_t</span><span class="o">&lt;</span><span class="n">std</span><span class="o">::</span><span class="n">is_same</span><span class="o">&lt;</span><span class="n">C</span><span class="p">,</span><span class="w"> </span><span class="n">Char</span><span class="o">&gt;::</span><span class="n">value</span><span class="p">,</span>
+<span class="w">                                           </span><span class="n">basic_string_view</span><span class="o">&lt;</span><span class="n">C</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="kt">void</span><span class="o">&gt;</span><span class="p">;</span>
+</code></pre></figure>
+<p>传进来的类型会经过这一组重载决议。<code>signed char</code>、<code>unsigned char</code>、<code>short</code> 等小整型统一到 <code>int</code> 或 <code>unsigned</code>，<code>char</code> 与宽字符被映射到当前 <code>Char</code> 的字符类型，<code>const std::string&amp;</code> 映射到 <code>basic_string_view&lt;char&gt;</code>，<code>void*</code> 映射到 <code>const void*</code>。</p>
+<p>如果某个类有 <code>formatter</code> 特化，最后一条 <code>use_formatter</code> 重载会根据 <code>has_formatter</code> 的结果返回 <code>T&amp;</code> 或 <code>void</code>；<code>format_as</code> 检测则把类型先转换成它返回的可格式化类型再递归做映射。</p>
+<p>如果所有重载都失败，<code>mapped_t&lt;T, Char&gt;</code> 就是 <code>void</code>。</p>
+<p>这就是 <code>is_formattable</code> 的基础：<code>mapped_t</code> 不是 <code>void</code> 就是可格式化的。</p>
+<p>对于非 <code>void</code> 指针，有一个专门的 <code>map</code> 返回 <code>void</code>（<code>base.h:1196-1198</code>），因为任意对象指针的格式化在 {fmt} 里被故意禁止；只有 <code>void*</code>、<code>const void*</code>、<code>std::nullptr_t</code> 与字符指针例外。</p>
+<p>这样，<code>fmt::format(&quot;{}&quot;, &amp;x)</code> 在编译期就被拒绝，不会悄悄打印一个地址。</p>
+<p>映射结果还会被转换成 <code>detail::type</code> 枚举，供描述符和运行时 <code>visit</code> 使用。<code>type_constant&lt;mapped_t&lt;T, Char&gt;, Char&gt;::value</code> 负责这最后一步。注意这里的转换发生在编译期：<code>format_arg_store</code> 的每个 <code>value</code> 成员由它选择构造方式，<code>basic_format_args</code> 的描述符则把类型枚举高密度地填进一个 64 位整数。</p>
+<h2 id="sec-5-5-heading"><span class="anchor-inline" id="sec-5-5"></span><span class="secnum">5.5</span>concepts 的到来</h2>
+<p>C++20 concepts 允许把约束写成更接近自然语言的形式：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 5-5</span><span class="listing-caption">用 requires 表达同一件事</span><span class="listing-file">requires.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;concepts&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;type_traits&gt;</span>
+
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">T</span><span class="o">&gt;</span>
+<span class="k">concept</span><span class="w"> </span><span class="nc">HasValue</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">requires</span><span class="p">(</span><span class="n">T</span><span class="w"> </span><span class="n">t</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="p">{</span><span class="w"> </span><span class="n">t</span><span class="p">.</span><span class="n">value</span><span class="p">()</span><span class="w"> </span><span class="p">};</span>
+<span class="p">};</span>
+
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="n">HasValue</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span>
+<span class="kt">void</span><span class="w"> </span><span class="n">show</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">T</span><span class="o">&amp;</span><span class="w"> </span><span class="n">t</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="p">(</span><span class="kt">void</span><span class="p">)</span><span class="n">t</span><span class="p">.</span><span class="n">value</span><span class="p">();</span><span class="w"> </span><span class="p">}</span>
+</code></pre></figure>
+<p><code>requires</code> 表达式同样是不求值的，失败会变成约束不满足，而不会触发硬错误。与 SFINAE 相比，它的好处主要在可读性与诊断：错误可以指向具体的约束子句，约束之间还可以通过包含关系参与偏序，从而选择“更受约束”的重载。</p>
+<p>{fmt} 的最低标准是 C++11，所以核心实现仍以 traits 与 SFINAE 为主；不过它在可用时暴露 concept：<code>base.h:2738-2741</code> 定义了 <code>fmt::formattable&lt;T, Char&gt;</code>，内部仍是 <code>is_formattable</code>。这样 C++20 用户可以写：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 5-6</span><span class="listing-caption">fmt 提供的 concept 只是既有 trait 的另一种拼写</span><span class="listing-file">formattable-concept.cpp</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="n">fmt</span><span class="o">::</span><span class="n">formattable</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="n">text</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">T</span><span class="o">&amp;</span><span class="w"> </span><span class="n">value</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{}"</span><span class="p">,</span><span class="w"> </span><span class="n">value</span><span class="p">);</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>这层 concept 并没有改变检测的规则：它只把“<code>is_formattable&lt;remove_reference_t&lt;T&gt;, Char&gt;::value</code> 为真”包装成约束。遇到不容易懂的失败信息，把它还原为 trait 的布尔结果，通常更快定位问题。</p>
+<h2 id="sec-5-6-heading"><span class="anchor-inline" id="sec-5-6"></span><span class="secnum">5.6</span>为什么 type_mapper 不用 requires 重写</h2>
+<p>原因不只在于兼容旧标准。<code>type_mapper</code> 的重载有明确的优先级，返回值既有标量类型也有 <code>void</code>，还依赖 <code>format_as</code> 的递归查找；这个表决器已经被大量编译器版本和用户类型验证过。用 concepts 重写当然可以更直接，代码也更短，但会改变重载选择的细节，也可能让某些旧编译器上的 SFINAE 路径失效。库的维护者面对的是“所有支持的标准与编译器版本”，不是单一编译器上的最佳写法。</p>
+<p>这也提醒我们自己写库时：concepts 的可读性值得用，但不要把它当成一把能替换全部模板元编程的万能钥匙。需要局部失败、需要按表达式选择不同实现、需要支持较旧标准的地方，traits 与 SFINAE 依然可靠。</p>
+<h2 id="sec-5-u7-heading" class="unnumbered"><span class="anchor-inline" id="sec-5-u7"></span>本章小结</h2>
+<p><code>integral_constant</code> 一类 traits 把问题变成类型；<code>enable_if</code>、<code>void_t</code> 和 <code>decltype</code> 让失败可以被接住；<code>type_mapper</code> 用一组静态重载把任意类型归入有限的内置类别或 <code>void</code>。</p>
+<p><code>is_formattable</code>、<code>has_formatter</code>、<code>type_constant</code> 都是这条管线的中间产物，<code>formattable</code> concept 则只是给 C++20 用户的一张更友好的皮。</p>
+<p>理解了这些，读到 <code>FMT_ENABLE_IF(...)</code> 与 <code>void_t&lt;decltype(...)&gt;</code> 时，就能看出它们在问什么、答什么，而不会被语法形式带跑。</p>
+<h2 id="sec-5-u8-heading" class="unnumbered"><span class="anchor-inline" id="sec-5-u8"></span>思考与练习</h2>
+<ol>
+<li>用 <code>void_t</code> 写 <code>has_data_size&lt;T&gt;</code>，检测一个类型是否有可用的 <code>data()</code> 与 <code>size()</code>。再为它加一个偏特化，让 <code>std::vector&lt;bool&gt;</code> 或带 <code>operator[]</code> 的 deque 得到正确的结果。</li>
+<li><code>type_mapper</code> 若把“所有非 void 指针”都映射为 <code>void</code>，为什么 <code>char*</code> 还能作为字符串格式化？把相关重载的顺序与 <code>conditional_t</code> 的条件写出来。</li>
+<li>为以下类型分别写出 <code>mapped_t&lt;T, char&gt;</code>：<code>const int&amp;</code>、<code>char[8]</code>、<code>const char*</code>、<code>std::string_view</code>、<code>volatile int*</code>、<code>void*</code>、你的自定义枚举。</li>
+<li>用 C++20 写一个 <code>fmt::formattable</code> 约束的 <code>join_all</code>，接受任意数量的可格式化值并返回空格分隔的字符串。再把它改成 C++17 版本，比较两边的错误信息。</li>
+<li>读 <code>base.h:1120-1146</code> 与 <code>format.h:3982-3992</code>：为什么 <code>use_format_as</code> 只在 <code>format_as</code> 返回算术类型时启用，而 <code>format_as</code> 返回 <code>std::string</code> 的情况由另一个 <code>formatter</code> 偏特化处理？两条路径在拷贝与规格解析上有什么差别？</li>
+</ol>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "ch-05", "kind": "body", "start": 36};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

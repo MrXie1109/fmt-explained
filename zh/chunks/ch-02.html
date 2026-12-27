@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ch-02 · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter" data-chapter="ch-02" data-part="part-1"><span class="anchor" id="ch-02"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART I / CHAPTER 02</span></div><div class="chapter-number" aria-hidden="true">02</div><div class="chapter-heading"><div class="chapter-kicker">第 2 章</div><h1 class="chapter-title"><span class="title-text">类型、值与转发</span></h1><p class="chapter-deck">实参在进入格式化函数之前经历了什么：从表达式类型到 make_format_args 所保存的引用。</p></div><div class="objectives"><div class="objectives-label">本章目标 <span>OBJECTIVES</span></div><ul><li>区分值类别、cv 限定与引用折叠，正确推导万能引用</li><li>理解 std::forward、decltype 与 std::declval 各自解决什么问题</li><li>解释 {fmt} 为什么让 make_format_args 接收 T&amp;，以及临时对象和 string_view 的生命周期陷阱</li></ul></div></header><div class="chapter-body"><p><code>fmt::format(&quot;{}&quot;, x)</code> 会把 <code>x</code> 的类型带到哪里？对很多调用者，这个问题不重要：字符串出现、程序运行、结果正确，就够了。可当你开始写自己的 <code>formatter</code>，或者把 <code>fmt::format_args</code> 传给另一个函数时，答案会变得具体：类型的 cv 限定是否还在？参数是拷贝还是引用？一个临时 <code>std::string</code> 的字符什么时候失效？这些问题的答案写在 C++ 的推导规则里，也写在 <code>make_format_args(T&amp;...)</code> 那个看似普通的签名里。</p>
+<p>这一章不打算重讲一本 C++ 入门教材。我们只擦亮后面会用到的几件工具：值类别、引用折叠、转发引用、<code>std::forward</code> 与 <code>decltype</code>，然后把它们放回 {fmt} 的参数入口上。</p>
+<h2 id="sec-2-1-heading"><span class="anchor-inline" id="sec-2-1"></span><span class="secnum">2.1</span>表达式有类型，也有值类别</h2>
+<p>每个 C++ 表达式同时带有类型和值类别。类型回答“它是什么”，值类别回答“它指向的对象能怎样被使用”。一个具名变量 <code>x</code> 是左值（lvalue），<code>x + 1</code> 是纯右值（prvalue），<code>std::move(x)</code> 是亡值（xvalue）。左值和亡值合称泛左值（glvalue），亡值和纯右值合称右值（rvalue）。</p>
+<p>初学者最容易混淆的是“右值引用”和“右值”。函数参数一旦有了名字，它作为表达式就是左值：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 2-1</span><span class="listing-caption">有名字的右值引用仍是左值</span><span class="listing-file">named-rvalue.cpp</span></figcaption><pre tabindex="0"><code><span class="kt">void</span><span class="w"> </span><span class="nf">take</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="n">s</span><span class="p">)</span><span class="w"> </span><span class="p">{</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">  </span><span class="c1">// 这里的 s 是一个左值表达式，不能直接交给只接受右值的函数</span>
+<span class="w">  </span><span class="c1">// consume(std::move(s));   // 需要显式恢复移动语义</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p><code>std::move</code> 本身不移动任何东西。它返回一个绑定到原对象的亡值，让重载决议更愿意选择移动构造或移动赋值。实际是否移动、移动后对象处于什么状态，由被选择的函数决定。理解这一点，就不会把 <code>std::move</code> 当成某种运行时操作。</p>
+<p>类型上的 <code>const</code> 和 <code>volatile</code> 限定与值类别是两套信息。<code>const int&amp;</code> 是绑定到 const int 的左值引用；<code>int&amp;&amp;</code> 是绑定到 int 的右值引用。模板推导时，顶层的 const 会被剥掉，引用也经常在推导中被“看穿”，真正保留下来的形状取决于参数的声明方式。</p>
+<h2 id="sec-2-2-heading"><span class="anchor-inline" id="sec-2-2"></span><span class="secnum">2.2</span>引用折叠与转发引用</h2>
+<p>引用不能直接套引用。当模板参数替换产生 <code>T&amp;</code>、<code>T&amp;&amp;</code> 这样的组合时，语言按下面的表折叠：</p>
+<table>
+<thead>
+<tr>
+<th>原始组合</th>
+<th>折叠结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>T&amp; &amp;</code></td>
+<td><code>T&amp;</code></td>
+</tr>
+<tr>
+<td><code>T&amp; &amp;&amp;</code></td>
+<td><code>T&amp;</code></td>
+</tr>
+<tr>
+<td><code>T&amp;&amp; &amp;</code></td>
+<td><code>T&amp;</code></td>
+</tr>
+<tr>
+<td><code>T&amp;&amp; &amp;&amp;</code></td>
+<td><code>T&amp;&amp;</code></td>
+</tr>
+</tbody>
+</table>
+<p>规则只有一句：只要组合中出现一个左值引用，结果就是左值引用；否则是右值引用。由此产生了模板里特有的写法：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 2-2</span><span class="listing-caption">万能引用与转发</span><span class="listing-file">forwarding.cpp</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">T</span><span class="o">&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="kt">void</span><span class="w"> </span><span class="n">relay</span><span class="p">(</span><span class="n">T</span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="n">value</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">target</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">forward</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;</span><span class="p">(</span><span class="n">value</span><span class="p">));</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p><code>T&amp;&amp;</code> 在这里不是“右值引用参数”，而是转发引用（forwarding reference，旧书里叫万能引用）：只有当 <code>T</code> 是当前函数模板的推导参数、参数形式恰好是 <code>T&amp;&amp;</code> 时，它才能同时接受左值和右值。传入左值 <code>x</code> 时，<code>T</code> 推导为 <code>X&amp;</code>，参数类型折叠成 <code>X&amp;</code>；传入右值 <code>X{}</code> 时，<code>T</code> 推导为 <code>X</code>，参数类型是 <code>X&amp;&amp;</code>。</p>
+<p><code>std::forward&lt;T&gt;(value)</code> 根据 <code>T</code> 是否带引用决定是否恢复移动语义。它和 <code>std::move</code> 的差别就在这里：<code>move</code> 总是得到亡值，<code>forward</code> 只在推导结果显示原实参是右值时才这样做。</p>
+<p>这套规则有一个限制：一旦 <code>T&amp;&amp;</code> 出现在没有推导的场合，它就只是右值引用。例如类模板里的成员函数 <code>void push(T&amp;&amp;)</code> 中，<code>T</code> 是类模板参数，不是该函数的推导参数，因此它不能接受左值。区分“推导参数”与“已有模板参数”，比死记 <code>T&amp;&amp;</code> 的形状更有用。</p>
+<h2 id="sec-2-3-heading"><span class="anchor-inline" id="sec-2-3"></span><span class="secnum">2.3</span>推导剥掉了什么</h2>
+<p>函数模板按值接收参数 <code>void f(T x)</code> 时，数组会退化为指针，函数会退化为函数指针，顶层 const 被忽略；这就是常见的 decay。按引用接收 <code>void f(T&amp; x)</code> 时，数组保留数组类型，cv 放在 <code>T</code> 上。<code>std::declval&lt;T&gt;()</code> 则只出现在 <code>decltype</code>、<code>sizeof</code> 这类不求值的语境里，用来表达“假设有一个 <code>T</code> 类型的表达式”。它没有函数体，也不需要构造 <code>T</code>。</p>
+<p>{fmt} 在 <code>base.h</code> 里定义了几个简化名字：<code>remove_reference_t</code>、<code>remove_const_t</code>、<code>remove_cvref_t</code>、<code>decay_t</code>。它们看着只是省几个字符，实际决定了某个类型是否会被映射为字符串视图、是否被视为拥有 <code>formatter</code> 的用户类型，以及一个转发给自定义类型的参数应当以 const 还是非 const 形式传入。</p>
+<p><code>remove_cvref_t&lt;T&gt;</code> 把引用和顶层 cv 一起剥掉。比如 <code>const std::string&amp;</code> 会变成 <code>std::string</code>，<code>std::vector&lt;int&gt;&amp;&amp;</code> 会变成 <code>std::vector&lt;int&gt;</code>。这个结果常常用来查找 <code>formatter&lt;T&gt;</code>：格式化一个 <code>const std::string&amp;</code> 与格式化一个 <code>std::string</code>，应当命中同一个 <code>formatter</code>。</p>
+<h2 id="sec-2-4-heading"><span class="anchor-inline" id="sec-2-4"></span><span class="secnum">2.4</span>把第一个参数留在推导之外</h2>
+<p>现在看 <code>fmt::format</code> 的公开形状。它的签名在 <code>include/fmt/format.h:4369-4374</code> 附近：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 2-3</span><span class="listing-caption">fmt::format 的两段式参数表</span><span class="listing-file">fmt/format.h</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="n">FMT_NODISCARD</span><span class="w"> </span><span class="n">FMT_INLINE</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">format</span><span class="p">(</span><span class="n">format_string</span><span class="o">&lt;</span><span class="n">T</span><span class="p">...</span><span class="o">&gt;</span><span class="w"> </span><span class="n">fmt</span><span class="p">,</span><span class="w"> </span><span class="n">T</span><span class="o">&amp;&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">args</span><span class="p">)</span>
+<span class="w">    </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">vformat</span><span class="p">(</span><span class="n">fmt</span><span class="p">.</span><span class="n">str</span><span class="p">,</span><span class="w"> </span><span class="n">vargs</span><span class="o">&lt;</span><span class="n">T</span><span class="p">...</span><span class="o">&gt;</span><span class="p">{{</span><span class="n">args</span><span class="p">...}});</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>参数包同时出现在两个位置。第一个参数的类型 <code>fmt::format_string&lt;T...&gt;</code> 是从后面的实参推导出来的：模板参数 <code>T...</code> 先把 <code>args</code> 的类型定下来，编译器再检查字面量能否转换为这个专门化的 <code>format_string</code>。这一步相当于把“哪些参数类型能格式化”嵌入函数参数类型，从而让 <code>consteval</code> 构造函数可以检查格式串。</p>
+<p><code>T&amp;&amp;... args</code> 是转发引用包。可是函数内部并没有 <code>std::forward&lt;T&gt;(args)...</code>，而是把 <code>args...</code> 当作左值放进 <code>vargs&lt;T...&gt;{{args...}}</code>。原因在于 <code>make_format_args</code> 的签名只接受左值引用（<code>base.h:2762</code>）：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 2-4</span><span class="listing-caption">make_format_args 保存视图，而不是接收所有权</span><span class="listing-file">fmt/base.h</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">Context</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">context</span><span class="p">,</span><span class="w"> </span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">T</span><span class="p">,</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">          </span><span class="kt">int</span><span class="w"> </span><span class="n">NUM_ARGS</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kt">int</span><span class="p">(</span><span class="k">sizeof</span><span class="p">...(</span><span class="n">T</span><span class="p">)),</span>
+<span class="w">          </span><span class="kt">int</span><span class="w"> </span><span class="n">NUM_NAMED_ARGS</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">detail</span><span class="o">::</span><span class="n">count_named_args</span><span class="o">&lt;</span><span class="n">T</span><span class="p">...</span><span class="o">&gt;</span><span class="p">(),</span>
+<span class="w">          </span><span class="n">ullong</span><span class="w"> </span><span class="n">DESC</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">detail</span><span class="o">::</span><span class="n">make_descriptor</span><span class="o">&lt;</span><span class="n">Context</span><span class="p">,</span><span class="w"> </span><span class="n">T</span><span class="p">...</span><span class="o">&gt;</span><span class="p">()</span><span class="o">&gt;</span>
+<span class="k">constexpr</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">make_format_args</span><span class="p">(</span><span class="n">T</span><span class="o">&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">args</span><span class="p">)</span>
+<span class="w">    </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">detail</span><span class="o">::</span><span class="n">format_arg_store</span><span class="o">&lt;</span><span class="n">Context</span><span class="p">,</span><span class="w"> </span><span class="n">NUM_ARGS</span><span class="p">,</span><span class="w"> </span><span class="n">NUM_NAMED_ARGS</span><span class="p">,</span><span class="w"> </span><span class="n">DESC</span><span class="o">&gt;</span><span class="p">;</span>
+</code></pre></figure>
+<p><code>T&amp;...</code> 不能绑定右值，因此直接写 <code>fmt::make_format_args(std::string(&quot;hi&quot;))</code> 会失败。<code>fmt::format</code> 能接收临时对象，是因为进入函数体后，<code>args</code> 本身是左值，临时对象的生命周期延续到这次完整表达式结束。实参在函数内被存成引用或字符串视图，格式化在同一个完整表达式内完成，所以这些视图仍然有效。</p>
+<h2 id="sec-2-5-heading"><span class="anchor-inline" id="sec-2-5"></span><span class="secnum">2.5</span>内置值被复制，字符串和自定义对象被指向</h2>
+<p><code>fmt::format</code> 调用 <code>vformat</code> 时，参数包已经被压进一个 <code>format_arg_store</code>。这个存储并不统一地“拷贝所有参数”。<code>detail::value&lt;Context&gt;</code>（<code>base.h:2127-2176</code>）是一个联合体：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 2-5</span><span class="listing-caption">一个联合体容纳常见标量</span><span class="listing-file">fmt/base.h</span></figcaption><pre tabindex="0"><code><span class="k">union</span><span class="w"> </span><span class="p">{</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">  </span><span class="n">monostate</span><span class="w"> </span><span class="n">no_value</span><span class="p">;</span>
+<span class="w">  </span><span class="kt">int</span><span class="w"> </span><span class="n">int_value</span><span class="p">;</span>
+<span class="w">  </span><span class="kt">unsigned</span><span class="w"> </span><span class="n">uint_value</span><span class="p">;</span>
+<span class="w">  </span><span class="kt">long</span><span class="w"> </span><span class="kt">long</span><span class="w"> </span><span class="n">long_long_value</span><span class="p">;</span>
+<span class="w">  </span><span class="n">ullong</span><span class="w"> </span><span class="n">ulong_long_value</span><span class="p">;</span>
+<span class="w">  </span><span class="kt">bool</span><span class="w"> </span><span class="n">bool_value</span><span class="p">;</span>
+<span class="w">  </span><span class="n">char_type</span><span class="w"> </span><span class="n">char_value</span><span class="p">;</span>
+<span class="w">  </span><span class="kt">float</span><span class="w"> </span><span class="n">float_value</span><span class="p">;</span>
+<span class="w">  </span><span class="kt">double</span><span class="w"> </span><span class="n">double_value</span><span class="p">;</span>
+<span class="w">  </span><span class="kt">long</span><span class="w"> </span><span class="kt">double</span><span class="w"> </span><span class="n">long_double_value</span><span class="p">;</span>
+<span class="w">  </span><span class="k">const</span><span class="w"> </span><span class="kt">void</span><span class="o">*</span><span class="w"> </span><span class="n">pointer</span><span class="p">;</span>
+<span class="w">  </span><span class="n">string_value</span><span class="o">&lt;</span><span class="n">char_type</span><span class="o">&gt;</span><span class="w"> </span><span class="n">string</span><span class="p">;</span>
+<span class="w">  </span><span class="n">custom_value</span><span class="o">&lt;</span><span class="n">Context</span><span class="o">&gt;</span><span class="w"> </span><span class="n">custom</span><span class="p">;</span>
+<span class="w">  </span><span class="n">named_arg_value</span><span class="o">&lt;</span><span class="n">char_type</span><span class="o">&gt;</span><span class="w"> </span><span class="n">named_args</span><span class="p">;</span>
+<span class="p">};</span>
+</code></pre></figure>
+<p>整数、浮点、指针、<code>bool</code>、字符值被直接压进联合体。<code>std::string</code>、<code>std::string_view</code>、字符串字面量会被 <code>type_mapper</code> 映射为 <code>basic_string_view</code>，联合体里只存指向字符的指针和长度（<code>base.h:2163-2170</code>）；自定义类型走 <code>custom_value</code>，存一个指向原对象的 <code>void*</code> 和一个格式化函数指针。<code>std::string</code> 本身没有被复制进联合体。</p>
+<p>这解释了为什么 {fmt} 的 <code>format_args</code> 是一张视图，而不是一个自带所有权的容器。<code>make_format_args</code> 返回的存储里，字符串和自定义对象仍然依赖原对象活着；<code>format_args</code> 只是把这张视图交给 <code>vformat</code>。官方文档因此特意提醒：<code>fmt::format_args</code> 适合作为类型擦除函数的参数，不适合作为返回值长期保存（<code>base.h:2528-2536</code>）。如果确实需要把参数留到以后，用 <code>fmt::dynamic_format_arg_store</code>，它会按需复制字符串和自定义类型；第 12 章会读它的实现。</p>
+<p>下面的写法在生命周期上是安全的：</p>
+<figure class="listing language-cpp"><figcaption class="listing-head"><span class="listing-label">代码 2-6</span><span class="listing-caption">临时实参在整次调用期间有效</span><span class="listing-file">temporary-ok.cpp</span></figcaption><pre tabindex="0"><code><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="n">s</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{} / {}"</span><span class="p">,</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="p">(</span><span class="s">"left"</span><span class="p">),</span><span class="w"> </span><span class="mi">42</span><span class="p">);</span>
+</code></pre></figure>
+<p>下面这个函数返回的 <code>format_args</code> 则悬垂了，因为 <code>local</code> 在函数返回时已经销毁：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 2-7</span><span class="listing-caption">危险：把视图带出了作用域</span><span class="listing-file">dangling.cpp</span></figcaption><pre tabindex="0"><code><span class="n">fmt</span><span class="o">::</span><span class="n">format_args</span><span class="w"> </span><span class="nf">make_bad_args</span><span class="p">()</span><span class="w"> </span><span class="p">{</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">  </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="n">local</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"not for long"</span><span class="p">;</span>
+<span class="w">  </span><span class="k">auto</span><span class="w"> </span><span class="n">store</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">make_format_args</span><span class="p">(</span><span class="n">local</span><span class="p">);</span><span class="w"> </span><span class="c1">// 指向 local 的字符缓冲</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">store</span><span class="p">;</span><span class="w">                              </span><span class="c1">// 不要这样做</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>对于 <code>const char*</code>，字符字面量有静态存储期，指针本身不会悬垂；但一个指向局部数组的 <code>const char*</code> 与 <code>std::string</code> 一样，只是指针，不会延长所指对象的寿命。<code>fmt::string_view</code> 也不拥有字符。这类错误的可怕之处在于程序常常“看起来正常”，直到某次调用后缓冲区被复用，输出才变成乱码。</p>
+<h2 id="sec-2-6-heading"><span class="anchor-inline" id="sec-2-6"></span><span class="secnum">2.6</span>对象的 const 与 formatter 的 const</h2>
+<p>{fmt} 在定义 <code>formatter&lt;T, Char&gt;</code> 时，对 <code>format</code> 的要求写得很明确：它必须是 <code>const</code> 成员。源码注释说，这是为了与 <code>std::format</code> 兼容并支持编译期格式化（<code>base.h:2258-2261</code>）。一个典型的 <code>formatter</code> 会把解析后的 <code>format_specs</code> 保存在自己里面，<code>format</code> 只读取它们，因此做成 <code>const</code> 很自然。</p>
+<p>这并不意味着底层类型必须以 const 方式传入。<code>value</code> 在保存自定义参数时会调用 <code>has_formatter&lt;const T, char_type&gt;()</code>，如果只有非 const 的 <code>format(T&amp;, ...)</code> 可用，它就构造非 const 的 <code>formatter</code> 并调用；在常量求值语境里还会对指针做特殊处理（<code>base.h:2238-2259</code>）。</p>
+<p>普通调用中，<code>format</code> 对非 const 自定义类型支持按可变引用格式化；但按照约定，<code>format</code> 成员本身应为 const。</p>
+<p>如果你写的是只读格式化器，传入 <code>const T&amp;</code> 最省心。</p>
+<h2 id="sec-2-7-heading"><span class="anchor-inline" id="sec-2-7"></span><span class="secnum">2.7</span>一条可运行的转发链</h2>
+<p>把上面的点连成一个可运行的小例子。它接受带编译期检查的格式串，把参数包原样转成 <code>format_args</code>，再调用 <code>vformat</code>：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 2-8</span><span class="listing-caption">自己写一个带检查的薄包装</span><span class="listing-file">log-with-fmt.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;fmt/format.h&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;string&gt;</span>
+
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span>
+<span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="n">my_log</span><span class="p">(</span><span class="n">fmt</span><span class="o">::</span><span class="n">format_string</span><span class="o">&lt;</span><span class="n">T</span><span class="p">...</span><span class="o">&gt;</span><span class="w"> </span><span class="n">pattern</span><span class="p">,</span><span class="w"> </span><span class="n">T</span><span class="o">&amp;&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">args</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">vformat</span><span class="p">(</span><span class="n">pattern</span><span class="p">.</span><span class="n">get</span><span class="p">(),</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">make_format_args</span><span class="p">(</span><span class="n">args</span><span class="p">...));</span>
+<span class="p">}</span>
+
+<span class="kt">int</span><span class="w"> </span><span class="n">main</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">auto</span><span class="w"> </span><span class="n">s</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">my_log</span><span class="p">(</span><span class="s">"value = {:&gt;6}"</span><span class="p">,</span><span class="w"> </span><span class="mi">42</span><span class="p">);</span>
+<span class="w">  </span><span class="n">fmt</span><span class="o">::</span><span class="n">print</span><span class="p">(</span><span class="s">"{}</span><span class="se">\n</span><span class="s">"</span><span class="p">,</span><span class="w"> </span><span class="n">s</span><span class="p">);</span><span class="w">          </span><span class="c1">// "value =     42"</span>
+<span class="w">  </span><span class="c1">// my_log("{:d}", "no");        // 编译期错误：字符串不能使用 'd'</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p><code>my_log</code> 的格式串参数使用 <code>fmt::format_string&lt;T...&gt;</code>，所以 <code>T...</code> 依然由后面的 <code>T&amp;&amp;... args</code> 推导；<code>args</code> 在函数体里是左值，可以传进 <code>fmt::make_format_args</code>。如果去掉 <code>fmt::format_string</code>，改成 <code>fmt::string_view</code>，编译期检查就消失了；如果改成 <code>fmt::runtime</code>，则是明确选择了运行时检查。类型系统的参与程度，在这个签名上就可见了。</p>
+<aside class="callout callout-warn"><div class="callout-head"><span class="callout-kind">warn<span class="callout-dot">·</span>陷阱</span><span class="callout-title">不要把 <code>format_args</code> 当容器
+<code>fmt::format_args</code>、<code>fmt::basic_format_args&lt;T&gt;</code> 以及 <code>make_format_args</code> 的返回值都是带着引用语义的视图。返回一个拥有自己存储的字符串可以；返回指向实参的 <code>format_args</code> 通常不可以。需要存储时请用 <code>fmt::dynamic_format_arg_store&lt;fmt::format_context&gt;</code>，把 <code>push_back</code> 与 <code>vformat</code> 放在同一个明确的作用域里。</span></div><div class="callout-body"></div></aside>
+<h2 id="sec-2-u8-heading" class="unnumbered"><span class="anchor-inline" id="sec-2-u8"></span>本章小结</h2>
+<p><code>fmt::format</code> 的第一层模板参数负责类型推导，第二层 <code>format_string&lt;T...&gt;</code> 负责在编译期约束格式文本；<code>T&amp;&amp;...</code> 看起来是转发，实际把“接收临时对象”的任务交给调用表达式，把存储交给 <code>format_arg_store</code>。存储里，标量按值保存，字符串和自定义对象按引用或指针保存。理解这些之后，<code>format_args</code> 为什么不能随便返回、<code>formatter::format</code> 为什么要求 const、<code>make_format_args</code> 为什么只接受左值，就都有了统一的解释。</p>
+<h2 id="sec-2-u9-heading" class="unnumbered"><span class="anchor-inline" id="sec-2-u9"></span>思考与练习</h2>
+<ol>
+<li>写出 <code>T&amp;&amp;</code> 推导的四行结果：分别以 <code>int x</code>、<code>const int cx</code>、<code>int{}</code>、<code>const int{}</code> 调用 <code>template&lt;class T&gt; void f(T&amp;&amp;)</code>，说明每个 <code>T</code> 和参数类型。</li>
+<li>为什么 <code>std::forward&lt;T&gt;(value)</code> 不能简单地换成 <code>std::move(value)</code>？给出一个调用点，使替换后的行为发生变化。</li>
+<li>下面的声明能否通过编译？<code>auto store = fmt::make_format_args(std::string(&quot;abc&quot;));</code> 尝试修改成合法的调用形式，并解释修改前后的生命周期差异。</li>
+<li>把本章的 <code>my_log</code> 改成接收 <code>fmt::string_view</code>，观察非法格式串是否还会在编译期被拒绝。再把它改成接收 <code>fmt::format_string&lt;T...&gt;</code>，但去掉 <code>T&amp;&amp;</code> 改为 <code>const T&amp;...</code>，检查它对临时对象是否仍友好。</li>
+<li>读 <code>base.h</code> 中的 <code>type_mapper</code>，列出至少三种从实参类型到 <code>value</code> 存储的映射变化。</li>
+</ol>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "ch-02", "kind": "body", "start": 10};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

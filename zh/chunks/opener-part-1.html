@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>opener-part-1 · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<section class="part-opener" data-part="part-1"><span class="anchor" id="part-1"></span><div class="part-bg" aria-hidden="true"></div><div class="part-inner"><div class="part-top"><span class="part-book">FORMAT · TYPE · LANGUAGE</span><span class="part-series">SOURCE &amp; FORM</span></div><div class="part-middle"><div class="part-word">PART</div><div class="part-roman">I</div><h1 class="part-title">铺垫：模板、类型与编译期</h1><div class="part-english">Foundations</div><p class="part-deck">先把 C++ 的几件旧工具磨亮：类型、转发、参数包、编译期求值和类型擦除。它们不是序章里的闲笔，而是后面每一行源码的地基。</p></div><div class="part-contents"><div class="part-contents-label">本部分章节</div><ol><li><span class="part-ch-no">01</span><a href="chunks/ch-01.html#ch-01"><span class="part-ch-title">格式化的三重困境</span></a><span class="part-leader"></span><a class="toc-page" href="chunks/ch-01.html#ch-01"></a></li><li><span class="part-ch-no">02</span><a href="chunks/ch-02.html#ch-02"><span class="part-ch-title">类型、值与转发</span></a><span class="part-leader"></span><a class="toc-page" href="chunks/ch-02.html#ch-02"></a></li><li><span class="part-ch-no">03</span><a href="chunks/ch-03.html#ch-03"><span class="part-ch-title">模板、实例化与特化</span></a><span class="part-leader"></span><a class="toc-page" href="chunks/ch-03.html#ch-03"></a></li><li><span class="part-ch-no">04</span><a href="chunks/ch-04.html#ch-04"><span class="part-ch-title">参数包、折叠与索引</span></a><span class="part-leader"></span><a class="toc-page" href="chunks/ch-04.html#ch-04"></a></li><li><span class="part-ch-no">05</span><a href="chunks/ch-05.html#ch-05"><span class="part-ch-title">类型特征、SFINAE 与 concepts</span></a><span class="part-leader"></span><a class="toc-page" href="chunks/ch-05.html#ch-05"></a></li><li><span class="part-ch-no">06</span><a href="chunks/ch-06.html#ch-06"><span class="part-ch-title">constexpr、consteval 与编译期字符串</span></a><span class="part-leader"></span><a class="toc-page" href="chunks/ch-06.html#ch-06"></a></li><li><span class="part-ch-no">07</span><a href="chunks/ch-07.html#ch-07"><span class="part-ch-title">在编译期读一行格式串</span></a><span class="part-leader"></span><a class="toc-page" href="chunks/ch-07.html#ch-07"></a></li><li><span class="part-ch-no">08</span><a href="chunks/ch-08.html#ch-08"><span class="part-ch-title">类型擦除、访问者与输出迭代器</span></a><span class="part-leader"></span><a class="toc-page" href="chunks/ch-08.html#ch-08"></a></li></ol></div></div></section>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "opener-part-1", "kind": "body", "start": 1, "tocPages": {"ch-01": "2", "sec-1-1-heading": "2", "sec-1-1": "2", "sec-1-2-heading": "3", "sec-1-2": "3", "sec-1-3-heading": "4", "sec-1-3": "4", "sec-1-4-heading": "5", "sec-1-4": "5", "sec-1-5-heading": "6", "sec-1-5": "6", "sec-1-6-heading": "7", "sec-1-6": "7", "sec-1-7-heading": "8", "sec-1-7": "8", "sec-1-u8-heading": "9", "sec-1-u8": "9", "sec-1-u9-heading": "9", "sec-1-u9": "9", "ch-02": "10", "sec-2-1-heading": "10", "sec-2-1": "10", "sec-2-2-heading": "11", "sec-2-2": "11", "sec-2-3-heading": "12", "sec-2-3": "12", "sec-2-4-heading": "13", "sec-2-4": "13", "sec-2-5-heading": "14", "sec-2-5": "14", "sec-2-6": "16", "sec-2-7-heading": "16", "sec-2-7": "16", "sec-2-u8-heading": "17", "sec-2-u8": "17", "sec-2-u9-heading": "18", "sec-2-u9": "18", "ch-03": "19", "sec-3-1-heading": "19", "sec-3-1": "19", "sec-3-2": "21", "sec-3-3-heading": "22", "sec-3-3": "22", "sec-3-4-heading": "24", "sec-3-4": "24", "sec-3-5-heading": "25", "sec-3-5": "25", "sec-3-6-heading": "26", "sec-3-6": "26", "sec-3-u7": "27", "sec-3-u8-heading": "27", "sec-3-u8": "27", "ch-04": "28", "sec-4-1-heading": "28", "sec-4-1": "28", "sec-4-2-heading": "30", "sec-4-2": "30", "sec-4-4-heading": "31", "sec-4-4": "31", "sec-4-5-heading": "32", "sec-4-5": "32", "sec-4-6-heading": "33", "sec-4-6": "33", "sec-4-u7-heading": "34", "sec-4-u7": "34", "sec-4-u8-heading": "34", "sec-4-u8": "34", "sec-4-3": "31", "ch-05": "36", "sec-5-1-heading": "36", "sec-5-1": "36", "sec-5-2-heading": "37", "sec-5-2": "37", "sec-5-3-heading": "38", "sec-5-3": "38", "sec-5-4-heading": "39", "sec-5-4": "39", "sec-5-5-heading": "41", "sec-5-5": "41", "sec-5-u7-heading": "42", "sec-5-u7": "42", "sec-5-u8-heading": "42", "sec-5-u8": "42", "sec-5-6": "42", "ch-06": "44", "sec-6-1-heading": "44", "sec-6-1": "44", "sec-6-2-heading": "45", "sec-6-2": "45", "sec-6-3-heading": "46", "sec-6-3": "46", "sec-6-4-heading": "47", "sec-6-4": "47", "sec-6-5-heading": "48", "sec-6-5": "48", "sec-6-6-heading": "49", "sec-6-6": "49", "sec-6-7-heading": "50", "sec-6-7": "50", "sec-6-u8-heading": "50", "sec-6-u8": "50", "sec-6-u9-heading": "51", "sec-6-u9": "51", "ch-07": "52", "sec-7-1-heading": "52", "sec-7-1": "52", "sec-7-2-heading": "53", "sec-7-2": "53", "sec-7-3-heading": "54", "sec-7-3": "54", "sec-7-4-heading": "55", "sec-7-4": "55", "sec-7-5-heading": "56", "sec-7-5": "56", "sec-7-6-heading": "57", "sec-7-6": "57", "sec-7-7-heading": "58", "sec-7-7": "58", "sec-7-u8-heading": "58", "sec-7-u8": "58", "sec-7-u9-heading": "59", "sec-7-u9": "59", "ch-08": "60", "sec-8-1-heading": "60", "sec-8-1": "60", "sec-8-2-heading": "62", "sec-8-2": "62", "sec-8-4": "64", "sec-8-5-heading": "65", "sec-8-5": "65", "sec-8-6-heading": "66", "sec-8-6": "66", "sec-8-7-heading": "67", "sec-8-7": "67", "sec-8-u8-heading": "67", "sec-8-u8": "67", "sec-8-u9-heading": "67", "sec-8-u9": "67", "sec-8-3": "63"}};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ch-04 · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter" data-chapter="ch-04" data-part="part-1"><span class="anchor" id="ch-04"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART I / CHAPTER 04</span></div><div class="chapter-number" aria-hidden="true">04</div><div class="chapter-heading"><div class="chapter-kicker">Chapter 4</div><h1 class="chapter-title"><span class="title-text">Parameter Packs, Folds, and Indexing</span></h1><p class="chapter-deck">Collect any number of arguments of any type into a pack the compiler can compute with, then fetch the Nth one safely at run time.</p></div><div class="objectives"><div class="objectives-label">Chapter objectives <span>OBJECTIVES</span></div><ul><li>Use pack expansion, sizeof..., fold expressions, and the comma-separated initialization trick</li><li>Implement access by index with index_sequence and recursion or folding</li><li>Relate fmt::make_format_args to how format_arg_store is constructed</li></ul></div></header><div class="chapter-body"><p><code>fmt::format</code> takes any number of arguments, and their types can all differ.</p>
+<p>To the caller, these are just a few commas; to the compiler, this is a parameter pack.</p>
+<p>A parameter pack can be expanded into an argument list, a template argument list, an initializer list, an array of function pointers, or even a chain of inherited base classes.</p>
+<p>Expansion happens at compile time, when both the type of each item and which element is picked are decided.</p>
+<p>{fmt} puts parameter packs to thorough use: it encodes all kinds of types into a descriptor, puts the parse function for each argument type into a table, and initializes a set of arguments in left-to-right order. This chapter first explains the rules of parameter packs, then returns to these concrete constructs.</p>
+<h2 id="sec-4-1-heading"><span class="anchor-inline" id="sec-4-1"></span><span class="secnum">4.1</span>Packs and expansion</h2>
+<p>A function template's <code>typename... T</code> can match zero or more types, and <code>T... args</code> declares a corresponding function parameter pack. A pack itself cannot be used directly as a value; the main things you can do with it are ask how large it is and expand it.</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 4-1</span><span class="listing-caption">sizeof... and a single expansion</span><span class="listing-file">count-args.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;cstddef&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;iostream&gt;</span>
+
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span>
+<span class="k">constexpr</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="kt">size_t</span><span class="w"> </span><span class="n">count</span><span class="p">(</span><span class="n">T</span><span class="o">&amp;&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">args</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="k">sizeof</span><span class="p">...(</span><span class="n">args</span><span class="p">);</span><span class="w">          </span><span class="c1">// also often written as sizeof...(T)</span>
+<span class="p">}</span>
+
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span>
+<span class="kt">void</span><span class="w"> </span><span class="n">show</span><span class="p">(</span><span class="n">T</span><span class="o">&amp;&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">args</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">cout</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="p">...</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="n">args</span><span class="p">);</span><span class="w">      </span><span class="c1">// C++17 unary left fold</span>
+<span class="w">  </span><span class="n">std</span><span class="o">::</span><span class="n">cout</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="sc">'\n'</span><span class="p">;</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>The result of <code>sizeof...</code> is a <code>std::size_t</code>, and it is a constant at compile time.</p>
+<p><code>(std::cout &lt;&lt; ... &lt;&lt; args)</code> is a fold expression: it puts each element of the pack in turn on either side of <code>&lt;&lt;</code>.</p>
+<p>For an empty pack, a left fold needs an identity element, and here <code>std::cout &lt;&lt;</code> has no natural empty-pack result, so make sure there is at least one argument.</p>
+<p>Before fold expressions entered the standard, the usual approach was to strip off the first argument recursively, or to borrow the side effects of an initializer list. The recursive version's chain of function calls can expand the pack, but each level has to match an overload, so it costs more in compile time, binary size, and diagnostics:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 4-2</span><span class="listing-caption">C++11-style recursive expansion</span><span class="listing-file">recursive-print.cpp</span></figcaption><pre tabindex="0"><code><span class="kt">void</span><span class="w"> </span><span class="nf">print_all</span><span class="p">()</span><span class="w"> </span><span class="p">{}</span></code></pre></div><pre class="listing-rest" tabindex="0"><code>
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">T</span><span class="p">,</span><span class="w"> </span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">Rest</span><span class="o">&gt;</span>
+<span class="kt">void</span><span class="w"> </span><span class="n">print_all</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">T</span><span class="o">&amp;</span><span class="w"> </span><span class="n">first</span><span class="p">,</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">Rest</span><span class="o">&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">rest</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">std</span><span class="o">::</span><span class="n">cout</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="n">first</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="sc">'\n'</span><span class="p">;</span>
+<span class="w">  </span><span class="n">print_all</span><span class="p">(</span><span class="n">rest</span><span class="p">...);</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>Fold expressions and initializer lists both expand into a linear stretch of code with no recursive calls. Several of {fmt}'s macros and helper functions take advantage of this. For example, <code>FMT_APPLY_VARIADIC(expr)</code> expands to:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 4-3</span><span class="listing-caption">The classic brace trick that forces in-order evaluation</span><span class="listing-file">fmt/base.h:292-294</span></figcaption><pre tabindex="0"><code><span class="cp">#define FMT_APPLY_VARIADIC(expr) \</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="cp">  using unused = int[];          \</span>
+<span class="cp">  (void)unused { 0, (expr, 0)... }</span>
+</code></pre></figure>
+<p>The initializer list inside the braces has an important property (guaranteed since C++11): its clauses are evaluated from left to right.</p>
+<p>If you write a function call <code>f(expr...)</code>, the order of evaluation of the arguments was unspecified before C++17, and C++17 only placed restrictions on it in some cases; an array initializer list does not depend on those details.</p>
+<p><code>(expr, 0)</code> turns any expression into an <code>int</code>, the array size is determined by the number of elements in the pack, and the leading <code>0</code> ensures the array is not zero-sized when the pack is empty.</p>
+<h2 id="sec-4-2-heading"><span class="anchor-inline" id="sec-4-2"></span><span class="secnum">4.2</span>Where packs can appear</h2>
+<p>A pack expansion must follow a pattern that contains an unexpanded pack.</p>
+<p><code>args...</code> is an expansion, and so are <code>func(args...)</code> and <code>std::make_tuple(std::forward&lt;T&gt;(args)...)</code>.</p>
+<p>An expansion can be nested inside another expansion, but each level must use a different pack name; otherwise both levels expand at the same time within the same pattern, and the element counts will not line up.</p>
+<p>A few representative expansion forms in {fmt}:</p>
+<ul>
+<li><code>detail::encode_types&lt;Context, T...&gt;()</code> encodes the type enum value for each argument in turn into an unsigned integer (<code>base.h:2285-2290</code>). The encoding is in groups of 4 bits, least significant group first, matching the field order of <code>basic_format_arg</code>.</li>
+<li>The <code>format_string_checker</code> constructor expands <code>mapped_type_constant&lt;T, Char&gt;::value...</code> into the <code>types_</code> array and <code>&amp;invoke_parse&lt;T, Char&gt;...</code> into the <code>parse_funcs_</code> array of function pointers (<code>base.h:1693-1705</code>). At run time it looks up the table by argument index, and not a single line of code needs to know the actual type of the argument.</li>
+<li><code>named_arg_store</code> calls <code>FMT_APPLY_VARIADIC(init_named_arg(...))</code> in its constructor to register names and argument indices in order, and checks for duplicate names there (<code>base.h:2319-2328</code>).</li>
+<li>In <code>fmt::print</code> there is a call to <code>detail::is_locking&lt;T...&gt;()</code> used to determine whether any argument has the <code>locking</code> trait (for thread-safe output); it uses a fold or recursion to reduce the pack to “any is true”.</li>
+</ul>
+<p>These four uses cover the three common jobs of a parameter pack: encoding, building a table, and reduction. You don't need to treat every macro as new syntax; they merely expand the pack into a structure that ordinary code can work with.</p>
+<h2 id="sec-4-3-heading"><span class="anchor-inline" id="sec-4-3"></span><span class="secnum">4.3</span>From index to element</h2>
+<p>A run-time format string gives only an integer index <code>id</code>, such as <code>{2}</code>.</p>
+<p>At run time, <code>fmt::format_args::get(2)</code> has no trouble fetching the argument by id, because the arguments have been erased into a homogeneous array.</p>
+<p>The compile-time checker has to do more: it must find the <code>formatter</code> for a given type by id at compile time and call its <code>parse</code>.</p>
+<p>But <code>parse</code> is many functions with different signatures and different instantiations, so you cannot first put them into a <code>std::function</code> and then call that during constant evaluation.</p>
+<p>{fmt}'s approach is to expand a table of function pointers. Every instantiation of <code>invoke_parse&lt;T, Char&gt;</code> accepts the same <code>parse_context&lt;Char&gt;&amp;</code> and returns the same iterator:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 4-4</span><span class="listing-caption">Unifying different types behind one function signature</span><span class="listing-file">fmt/base.h (simplified)</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">T</span><span class="p">,</span><span class="w"> </span><span class="k">typename</span><span class="w"> </span><span class="nc">Char</span><span class="o">&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="n">FMT_CONSTEXPR</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">invoke_parse</span><span class="p">(</span><span class="n">parse_context</span><span class="o">&lt;</span><span class="n">Char</span><span class="o">&gt;&amp;</span><span class="w"> </span><span class="n">ctx</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">Char</span><span class="o">*</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">using</span><span class="w"> </span><span class="n">mapped_type</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">remove_cvref_t</span><span class="o">&lt;</span><span class="n">mapped_t</span><span class="o">&lt;</span><span class="n">T</span><span class="p">,</span><span class="w"> </span><span class="n">Char</span><span class="o">&gt;&gt;</span><span class="p">;</span>
+<span class="w">  </span><span class="k">constexpr</span><span class="w"> </span><span class="kt">bool</span><span class="w"> </span><span class="n">formattable</span><span class="w"> </span><span class="o">=</span>
+<span class="w">      </span><span class="n">std</span><span class="o">::</span><span class="n">is_constructible</span><span class="o">&lt;</span><span class="n">formatter</span><span class="o">&lt;</span><span class="n">mapped_type</span><span class="p">,</span><span class="w"> </span><span class="n">Char</span><span class="o">&gt;&gt;::</span><span class="n">value</span><span class="p">;</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="n">formattable</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="n">ctx</span><span class="p">.</span><span class="n">begin</span><span class="p">();</span>
+<span class="w">  </span><span class="k">using</span><span class="w"> </span><span class="n">formatted_type</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">conditional_t</span><span class="o">&lt;</span><span class="n">formattable</span><span class="p">,</span><span class="w"> </span><span class="n">mapped_type</span><span class="p">,</span><span class="w"> </span><span class="kt">int</span><span class="o">&gt;</span><span class="p">;</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">formatter</span><span class="o">&lt;</span><span class="n">formatted_type</span><span class="p">,</span><span class="w"> </span><span class="n">Char</span><span class="o">&gt;</span><span class="p">().</span><span class="n">parse</span><span class="p">(</span><span class="n">ctx</span><span class="p">);</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>At compile time, the <code>id</code> in <code>parse_funcs_[id](context_)</code> comes from the format string constant itself, so the compiler can fold away this indirect call.</p>
+<p>The table still matters, because it makes the member types of <code>format_string_checker</code> independent of the exact makeup of the parameter pack: <code>format_string_checker&lt;Char, NUM_ARGS, ...&gt;</code> depends only on the number of arguments and one boolean, not on the precise combination of argument types.</p>
+<p>That reduces the number of instantiations and also makes the template nesting in error messages shallower.</p>
+<h2 id="sec-4-4-heading"><span class="anchor-inline" id="sec-4-4"></span><span class="secnum">4.4</span>Accessing a group of arguments by index</h2>
+<p>In C++11/14 there is no subscript operator for packs.</p>
+<p>To get the <code>N</code>th element out of a pack, you have to expand it into a <code>std::tuple</code> and then use <code>std::get&lt;N&gt;</code>, or write a recursive <code>get</code> function.</p>
+<p>{fmt}'s compile-time formatter in <code>compile.h</code> chooses the latter, because what it has to handle is a function parameter pack, not a constructed tuple:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 4-5</span><span class="listing-caption">The compile-time argument accessor</span><span class="listing-file">fmt/compile.h:73-83</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="kt">int</span><span class="w"> </span><span class="n">N</span><span class="p">,</span><span class="w"> </span><span class="k">typename</span><span class="w"> </span><span class="nc">T</span><span class="p">,</span><span class="w"> </span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">Args</span><span class="o">&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="k">constexpr</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">get</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">T</span><span class="o">&amp;</span><span class="w"> </span><span class="n">first</span><span class="p">,</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">Args</span><span class="o">&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">rest</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="k">auto</span><span class="o">&amp;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">static_assert</span><span class="p">(</span><span class="n">N</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="k">sizeof</span><span class="p">...(</span><span class="n">Args</span><span class="p">),</span><span class="w"> </span><span class="s">"index is out of bounds"</span><span class="p">);</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="n">N</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="mi">0</span><span class="p">)</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="n">first</span><span class="p">;</span>
+<span class="w">  </span><span class="k">else</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="n">detail</span><span class="o">::</span><span class="n">get</span><span class="o">&lt;</span><span class="n">N</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="mi">1</span><span class="o">&gt;</span><span class="p">(</span><span class="n">rest</span><span class="p">...);</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>This code shows several C++17 tools at once: <code>if constexpr</code> keeps the unchosen branch from being instantiated, so there is no recursion when <code>N == 0</code>; the return type is deduced as <code>const auto&amp;</code>, avoiding a copy; and <code>static_assert</code> turns an out-of-bounds index from a run-time error into a compile-time error.</p>
+<p>Callers must ensure the pack is non-empty; otherwise <code>first</code> has nothing to match.</p>
+<p>With <code>get&lt;N&gt;</code>, <code>compile.h</code> can compile a format string into a number of node types: when it sees <code>{2}</code>, it determines at compile time that this is <code>field&lt;Char, T2, 2&gt;</code>; when it sees <code>{2:.2f}</code>, it generates a <code>spec_field&lt;Char, T2, 2&gt;</code> that holds an already-parsed <code>formatter&lt;T2, Char&gt;</code>.</p>
+<p>Here <code>N</code> is a template argument, and fetching the argument happens in code generated at compile time, not through the run-time <code>format_args::get</code>.</p>
+<p>Chapter 20 walks through this path in full.</p>
+<h2 id="sec-4-5-heading"><span class="anchor-inline" id="sec-4-5"></span><span class="secnum">4.5</span>Index sequences: turning one pack into another</h2>
+<p>When you want to copy the element for each type in a pack into a <code>std::tuple</code> or an array, you usually run into the question of how to obtain the index at the same time as the expansion. <code>std::index_sequence</code> and <code>std::make_index_sequence&lt;N&gt;</code> exist for exactly this:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 4-6</span><span class="listing-caption">Driving an expansion with an index pack</span><span class="listing-file">index-sequence.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;iostream&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;tuple&gt;</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;utility&gt;</span>
+
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">Tuple</span><span class="p">,</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="kt">size_t</span><span class="p">...</span><span class="w"> </span><span class="n">I</span><span class="o">&gt;</span>
+<span class="kt">void</span><span class="w"> </span><span class="n">print_each</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">Tuple</span><span class="o">&amp;</span><span class="w"> </span><span class="n">t</span><span class="p">,</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">index_sequence</span><span class="o">&lt;</span><span class="n">I</span><span class="p">...</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="p">((</span><span class="n">std</span><span class="o">::</span><span class="n">cout</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">get</span><span class="o">&lt;</span><span class="n">I</span><span class="o">&gt;</span><span class="p">(</span><span class="n">t</span><span class="p">)</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="sc">'\n'</span><span class="p">),</span><span class="w"> </span><span class="p">...);</span>
+<span class="p">}</span>
+
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span>
+<span class="kt">void</span><span class="w"> </span><span class="n">print_tuple</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">tuple</span><span class="o">&lt;</span><span class="n">T</span><span class="p">...</span><span class="o">&gt;&amp;</span><span class="w"> </span><span class="n">t</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">print_each</span><span class="p">(</span><span class="n">t</span><span class="p">,</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">index_sequence_for</span><span class="o">&lt;</span><span class="n">T</span><span class="p">...</span><span class="o">&gt;</span><span class="p">{});</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>The key point: <code>std::index_sequence_for&lt;T...&gt;</code> produces an integer pack <code>0, 1, ..., N-1</code>, the function template deduces <code>I...</code>, and <code>std::get&lt;I&gt;(t)...</code> then expands the two packs in lockstep. <code>index_sequence</code> has no run-time object; it exists only at the type level.</p>
+<p>At the boundary between overloading and type erasure, index sequences are often used to choose which <code>formatter&lt;T&gt;</code> to read the specs from.</p>
+<p><code>format_string_checker</code> expands function pointers into a table, while <code>ranges.h</code>, when formatting a tuple, uses a recursive <code>get_formatters</code> together with expansions such as <code>std::apply</code>.</p>
+<p>The means differ, but the goal is the same in both cases: turn a run-time index into a function or type fixed at compile time.</p>
+<h2 id="sec-4-6-heading"><span class="anchor-inline" id="sec-4-6"></span><span class="secnum">4.6</span>What is left of a pack at run time</h2>
+<p>After a parameter pack is expanded at compile time, it does not always vanish at zero cost.</p>
+<p>Each argument still has to be read, checked, and converted to one member of the <code>value</code> union; the descriptor has to be generated; the function pointer table has to be loaded.</p>
+<p>{fmt}'s optimization is not to wipe out the arguments entirely, but to squeeze what each type needs to do into a short, inlinable piece of code: read one union member, call a writer specialization, or, for a custom type, fetch a function pointer once.</p>
+<p>What a parameter pack leaves behind after expansion falls into two categories: the run-time argument view, and the nodes and formatters on the compile-time fixed path. First, the run-time side:</p>
+<ol>
+<li>A descriptor packed into <code>basic_format_args</code> (when there are at most 15 arguments) or an array of <code>basic_format_arg</code> (when there are more).</li>
+<li>A set of values written into the union, or views pointing to strings or custom objects.</li>
+</ol>
+<p>On the compile-time fixed path (Chapter 20), these arguments do not appear as a union array; they become already-instantiated nodes and <code>formatter</code> objects embedded directly in the generated <code>format</code> call.</p>
+<p>Understanding this boundary of “what is left at compile time and what is left at run time” matters more than merely memorizing parameter pack syntax. Chapter 12 follows these remnants into the memory layout and the packed descriptor, while Chapter 20 looks at which run-time structures can be dropped entirely when parsing is done at compile time.</p>
+<aside class="callout callout-try"><div class="callout-head"><span class="callout-kind">try<span class="callout-dot">·</span>Try it</span><span class="callout-title">Writing a for_each with reliable order
+Using the idea behind <code>FMT_APPLY_VARIADIC</code>, write a <code>for_each_arg(f, args...)</code> that does not depend on the evaluation order of function arguments. Then use it to print the type name of each argument (you can use <code>typeid(T).name()</code>, or a compiler-specific <code>__PRETTY_FUNCTION__</code>). This will give you a better feel for the linear structure of pack expansion than looking only at <code>sizeof...</code>.</span></div><div class="callout-body"></div></aside>
+<h2 id="sec-4-u7-heading" class="unnumbered"><span class="anchor-inline" id="sec-4-u7"></span>Summary</h2>
+<p>There are only two key things to parameter packs: letting the compiler know you have a pack, and expanding it into a structure that can consume its elements.</p>
+<p>Fold expressions and initializer lists turn the expansion into linear code, a function pointer table unifies different types behind the same signature, and recursive <code>get&lt;N&gt;</code> together with <code>index_sequence</code> turns a run-time index into a compile-time selection.</p>
+<p>{fmt} uses these techniques repeatedly in checking, descriptor encoding, argument storage, and compile-time formatting, with one consistent motive: make as many type-dependent decisions as possible at compile time, so that at run time only the few operations needed to handle the values remain.</p>
+<h2 id="sec-4-u8-heading" class="unnumbered"><span class="anchor-inline" id="sec-4-u8"></span>Exercises</h2>
+<ol>
+<li>Write <code>sum(T... xs)</code> so that it returns <code>0</code> for an empty pack and does not rely on recursion. Implement it once with a left fold and once with <code>if constexpr</code>.</li>
+<li>Use <code>std::index_sequence</code> to write a <code>tuple_to_array</code> that converts <code>std::tuple&lt;int, double, char&gt;</code> into <code>std::array&lt;std::variant&lt;...&gt;, 3&gt;</code>. What problem would arise in the design if the tuple contains duplicate types?</li>
+<li>Explain why <code>FMT_APPLY_VARIADIC</code> needs the leading <code>0</code>. If you remove it, what does <code>unused</code> become when the pack is empty? Try compiling a zero-argument call.</li>
+<li>Why does <code>format_string_checker</code> expand a table of function pointers instead of storing each <code>formatter::parse</code> in a <code>std::function</code>? Give at least two reasons.</li>
+<li>Modify <code>get&lt;N&gt;</code> in <code>compile.h</code> to drop <code>const auto&amp;</code> and return by value. Think about what happens when <code>formatter&lt;T&gt;</code> needs reference semantics or when the type is non-copyable.</li>
+</ol>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "ch-04", "kind": "body", "start": 39};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

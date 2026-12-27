@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>guide · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<main class="front-matter"><section class="front-section" data-front="guide"><span class="anchor" id="guide"></span><header class="front-opener"><div class="front-label">HOW TO READ</div><h1 class="front-title"><span class="title-text">阅读指南：三条路径与一台实验机</span></h1><p class="front-deck">怎样读、怎样敲、怎样在三百页之后仍能带走一套方法。</p></header><div class="front-body"><h2 id="sec-guide-u1-heading" class="unnumbered"><span class="anchor-inline" id="sec-guide-u1"></span>三条阅读路径</h2>
+<p>这本书有三种读法，取决于你现在最想解决什么。</p>
+<p><strong>第一条是直线路径。</strong> 从第一章读到第三十二章，按顺序完成每章的小结与练习。它适合第一次系统接触 {fmt}、希望把模板基础和库实现放在同一个框架里理解的读者。直线路径大约需要 25 到 35 小时，其中的代码实验会占去一半；如果只读不敲，很多“看懂”过几天就会变模糊。</p>
+<p><strong>第二条是源码优先路径。</strong> 你已经很熟悉 C++，想直接看 {fmt} 的真实实现：先读第 9 章建立仓库地图，然后跳到第 11–20 章，遇到模板或类型擦除的疑问再回第 2–8 章查；第三部分只读第 21、24、28、31 章，配合头文件。这条路径适合需要对库做二次开发、排查问题或评估性能的人。</p>
+<p><strong>第三条是动手路径。</strong> 先读第三部分的 21–24 章，把 <code>mini::fmt</code> 的最初 200 行写出来；然后每读一个第二部分的机制，就回第三部分补对应的 mini 功能。它的好处是每一段源码都有可运行的参照物；代价是你要在尚未理解完整设计时先看到一些简化选择，需要有耐心地接受“先这样，后面再解释”。</p>
+<p>三条路径的依赖关系可以画成这样：</p>
+<figure class="diagram dg-reading-map">
+<figcaption><b>全书章节的关系</b>　从第 1 章的问题意识，一路读到 {fmt} 正篇，再动手写 mini 造物</figcaption>
+<div class="dg-chain">
+<div class="dg-step"><span class="dg-kicker">起点</span><strong>第 1 章</strong><span>问题意识</span></div>
+<div class="dg-arrow" aria-hidden="true">→</div>
+<div class="dg-step"><span class="dg-kicker">基础</span><strong>第 2–8 章</strong><span>模板与运行期基础</span></div>
+<div class="dg-arrow" aria-hidden="true">→</div>
+<div class="dg-step"><span class="dg-kicker">正篇</span><strong>第 9–20 章</strong><span>{fmt} 源码解析</span></div>
+<div class="dg-arrow" aria-hidden="true">→</div>
+<div class="dg-step"><span class="dg-kicker">造物</span><strong>第 21–32 章</strong><span>mini::fmt 从零实现</span></div>
+</div>
+<div class="dg-aside"><span class="dg-aside-label">随时查阅</span>附录 A–F：环境与复现、速查表、思考题选答、术语表与源码地图</div>
+</figure>
+<h2 id="sec-guide-u2-heading" class="unnumbered"><span class="anchor-inline" id="sec-guide-u2"></span>实验环境</h2>
+<p>本书的代码实验只需要两样东西：一个支持 C++20 的 C++ 编译器，以及一份 {fmt} 12.2.1 的源码。作者使用的环境是：</p>
+<table>
+<thead>
+<tr>
+<th>项目</th>
+<th>实际环境</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>操作系统</td>
+<td>Windows 11（x86-64）</td>
+</tr>
+<tr>
+<td>编译器</td>
+<td>GCC 15.2（MinGW-w64）</td>
+</tr>
+<tr>
+<td>Python</td>
+<td>3.14.10（构建 HTML / PDF 的工具链）</td>
+</tr>
+<tr>
+<td>浏览器</td>
+<td>Chromium 159（通过 Playwright 调用）</td>
+</tr>
+<tr>
+<td>排版</td>
+<td>Paged.js 0.5.0 + CSS Paged Media</td>
+</tr>
+<tr>
+<td>PDF 工具</td>
+<td>PyMuPDF</td>
+</tr>
+<tr>
+<td>{fmt}</td>
+<td>12.2.1，commit <code>208219d</code></td>
+</tr>
+</tbody>
+</table>
+<p>你不需要使用同样的操作系统。第 2–20 章的 {fmt} 示例在 Linux、macOS 上的 Clang/GCC 同样适用；第三部分的 mini 需要类 NTTP 与 <code>consteval</code>，要求编译器的 C++20 支持较完整。<code>std::to_chars</code> 的浮点重载在旧版 libstdc++ 上可能不完整，此时 mini 的浮点部分会编译失败或结果不同，需要先升级工具链。宽字符的 <code>wchar_t</code> 宽度、locale 名称、文件路径编码在不同平台上不同，第 19 章的 locale 示例要按本机可用 locale 调整。</p>
+<p>克隆源码并锁定版本：</p>
+<figure class="listing language-bash"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 G-1</span><span class="listing-caption">获取本书使用的 {fmt} 版本</span><span class="listing-file">terminal</span></figcaption><pre tabindex="0"><code>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/fmtlib/fmt.git<span class="w"> </span>reference/fmt</code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="nb">cd</span><span class="w"> </span>reference/fmt
+git<span class="w"> </span>checkout<span class="w"> </span><span class="m">12</span>.2.1
+git<span class="w"> </span>rev-parse<span class="w"> </span>HEAD
+#<span class="w"> </span>208219daff58f2a7438f6931cc2ddc358acf33ef
+</code></pre></figure>
+<p>如果你的网络访问 GitHub 不稳定，可以使用任何可信镜像；关键是校验提交哈希。<code>reference/fmt</code> 是本书项目的相对路径；你可以在书外单独克隆，只需把命令里的 <code>-I</code> 路径换成实际位置。</p>
+<h2 id="sec-guide-u3-heading" class="unnumbered"><span class="anchor-inline" id="sec-guide-u3"></span>构建与运行约定</h2>
+<p>为了不让示例依赖某个构建系统，第二部分的单个示例通常用头文件模式编译：</p>
+<figure class="listing language-bash"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 G-2</span><span class="listing-caption">bash</span></figcaption><pre tabindex="0"><code>g++<span class="w"> </span>-std<span class="o">=</span>c++20<span class="w"> </span>-O2<span class="w"> </span>-Wall<span class="w"> </span>-Wextra<span class="w"> </span>-pedantic<span class="w"> </span><span class="se">\</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">  </span>-I<span class="w"> </span>reference/fmt/include<span class="w"> </span>hello.cpp<span class="w"> </span>-o<span class="w"> </span>hello
+./hello
+</code></pre></figure>
+<p>这要求示例文件在包含 {fmt} 头文件之前定义 <code>#define FMT_HEADER_ONLY</code>。</p>
+<p>书中的大多数完整示例正文都会写出它；如果只看到 <code>#include &lt;fmt/format.h&gt;</code> 而编译时报告未定义符号，先检查这个宏。</p>
+<p>另一条路是使用 CMake 的 <code>fmt::fmt</code> 目标（第 9 章给出了最小 <code>CMakeLists.txt</code>）；这时应把 <code>FMT_HEADER_ONLY</code> 注释掉，并且不要重复编译 <code>src/format.cc</code>。</p>
+<p>两种方式混用时最常见的错误是“一个翻译单元定义了 <code>FMT_HEADER_ONLY</code>，另一个没有”，导致同一个非模板符号有多份定义；在一个项目内部保持统一。</p>
+<p>第三部分的测试从仓库根目录运行：</p>
+<figure class="listing language-bash"><figcaption class="listing-head"><span class="listing-label">代码 G-3</span><span class="listing-caption">bash</span></figcaption><pre tabindex="0"><code><span class="nv">CXX</span><span class="o">=</span>g++<span class="w"> </span>bash<span class="w"> </span>code/mini-fmt/run_tests.sh
+</code></pre></figure>
+<p>脚本会编译 <code>test_mini.cpp</code> 与 <code>differential.cpp</code>（后者需要 <code>reference/fmt</code>），再逐个检查 <code>tests/compile_fail/*.cpp</code> 是否都编译失败。若你的编译器不在 <code>PATH</code> 中，把 <code>CXX</code> 设为绝对路径。不要只运行 <code>test_mini.cpp</code> 就认为一切都好：差分测试会在不同的编译器/库上最先暴露输出差异。</p>
+<h2 id="sec-guide-u4-heading" class="unnumbered"><span class="anchor-inline" id="sec-guide-u4"></span>源码坐标的读法</h2>
+<p>正文里的 <code>base.h:1679-1738</code>、<code>format.h:3790-3837</code> 一类坐标，均相对于 {fmt} 仓库根目录；<code>mini/fmt.hpp</code> 一类坐标相对于 <code>code/mini-fmt/include/mini/</code>；<code>book/content/...</code> 是本书自己的稿源。源码坐标在 12.2.1 的提交上核对过。它不是永久有效的保证：{fmt} 的主分支随时会改行号；你可以用 <code>git show 12.2.1:include/fmt/base.h</code> 查看指定版本，或使用 <code>git blame</code> 追溯一段代码是在哪个版本引入的。</p>
+<p>正文的代码清单有三种标签：</p>
+<ul>
+<li>标注具体文件名（例如 <code>fmt/format.h</code>、<code>mini/fmt.hpp</code>）的，是从对应文件摘录的源码，可能与原文件只差省略号；注释 “简化”“有删减” 的片段不作为完整源码。</li>
+<li>标注 <code>*.cpp</code>、<code>terminal</code> 的，是可编译示例或可执行命令；书中说“实测”的输出来自作者环境，平台不同可能有格式、locale 或对齐的差异。</li>
+<li><code>text</code>、<code>source</code> 等块是语法、目录或结构示意，不是代码。</li>
+</ul>
+<p>正文中的 <code>代码 14-1</code>、<code>代码 20-3</code> 是本章的清单编号，与源码行号无关，便于交叉引用。表格里的 “≈” 或 “约” 表示估算/实测量级，不应被当作标准定义。</p>
+<h2 id="sec-guide-u5-heading" class="unnumbered"><span class="anchor-inline" id="sec-guide-u5"></span>章节结构与练习</h2>
+<p>每章开头有简短的导言与“本章目标”，目标是可检验的：读完你应该能解释某个函数、能写出某类代码，或能判断某个边界。章末的“本章小结”是事实收束，不是口号重复；“思考与练习”通常有 4–5 题，难度从复述到改代码不等。部分练习有答案或提示，收在附录 D，先自己做再看。</p>
+<p>练习中的“编译失败”不是错误，而是预期结果。对这类题目，请把编译器输出的最内层错误贴出来，而不是只记“没通过”。如果你用的是不同编译器，错误文本会不同，但触发它的函数名（如 <code>basic_format_string</code>、<code>parse_custom_for</code>）应当相同。用 <code>-fsyntax-only</code> 可以只做前端检查，速度快，也适合放在脚本里。</p>
+<h2 id="sec-guide-u6-heading" class="unnumbered"><span class="anchor-inline" id="sec-guide-u6"></span>排版与字体</h2>
+<p>正文使用霞鹜文楷等宽（LXGW WenKai Mono）的 Light / Regular / Medium 三种字重，代码、文件路径、数字标签与书眉使用 JetBrains Mono。两种字体都采用等宽或等宽兼容的设计：西文与 CJK 字符的宽度关系经过设计，代码块不会因比例字体而错位。中文正文不需要额外的宋体或黑体回退；遇到字体中没有的字形，会回退到 JetBrains Mono 或系统等宽字体，极少数数学符号可能显示得与周围略有不同。</p>
+<p>本书是“先 HTML、后 PDF”的产物。源稿是 <code>book/content/</code> 里的 Markdown；<code>book/build.py</code> 把它变成带语义结构的 HTML；Paged.js 在浏览器中按 @page 规则分页，加入书眉、页码、目录页码与书签信息；最后 Chromium 输出 PDF。PDF 里的每一页在 HTML 里都有对应结构，改一行字再重新构建，比手工调排版文件更可靠。构建管线的复现步骤见附录 A，版式与字体的说明见版权页与版记。</p>
+<aside class="callout callout-note"><div class="callout-head"><span class="callout-kind">note<span class="callout-dot">·</span>旁注</span><span class="callout-title">关于代码块换行
+少数很长的代码行在窄页面中会自动折到下一行。这是为了保证印刷版不出现横向滚动；原源码中没有折行。需要原样复制时，请以仓库中的文件为准。书中的行号引用针对仓库原文，而不是折行后的显示。</span></div><div class="callout-body"></div></aside>
+<h2 id="sec-guide-u7-heading" class="unnumbered"><span class="anchor-inline" id="sec-guide-u7"></span>怎样算读完</h2>
+<p>读完第二部分，你不应只记住某个函数名，而应能画出一条从 <code>fmt::format</code> 到 writer 的调用链，并说明每层解决什么问题。读完第三部分，你应能在一个新目录里独立写出 mini 的最小版本，并让它通过自己的测试；更重要的是，在 {fmt} 的源码里看到一个陌生机制时，能判断它属于解析、类型擦除、writer、检查器还是所有权管理，并大致猜出它为什么存在。</p>
+<p>如果只记一个原则：先弄清契约，再读实现。<code>formatter::parse</code> 承诺消费到哪、<code>format_args</code> 承诺活多久、<code>format_handler</code> 承诺返回什么迭代器、一个带 <code>noexcept</code> 的析构函数是否允许抛异常——这些契约比函数体内用了几个模板参数更决定行为。本书的每一章都尽量先给契约，再给实现；希望你在合上书之后，仍能回到仓库里，对着某个函数的第一行，看出它在履行哪份契约。</p>
+</div></section></main>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "guide", "kind": "front", "start": 4};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>colophon · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<section class="colophon plainpage" id="colophon" aria-label="Colophon">
+  <div class="colophon-inner">
+    <div class="colophon-kicker">COLOPHON</div>
+    <h2>Colophon</h2>
+    <div class="colophon-rule"></div>
+    <p class="colophon-lead">This book was an HTML document before it was a PDF.</p>
+    <div class="colophon-grid">
+      <div class="colophon-label">Trim size and type area</div>
+      <div>176 mm × 250 mm; body text 10.8 pt on 1.82 line spacing; running heads, folios, and display quotations sit outside the type area.</div>
+      <div class="colophon-label">Typefaces</div>
+      <div>LXGW WenKai Mono (body text); JetBrains Mono (code, numbers, labels, and running heads). Both are monospaced and licensed under SIL OFL 1.1.</div>
+      <div class="colophon-label">Production pipeline</div>
+      <div>Markdown sources → markdown-it-py / Pygments → HTML + CSS Paged Media → Paged.js 0.5.0 → Chromium 159 → PyMuPDF for metadata and bookmarks.</div>
+      <div class="colophon-label">Extent</div>
+      <div>The complete book runs to <span class="colophon-pages">—</span> pages, including the cover and back cover; the final PDF is authoritative.</div>
+      <div class="colophon-label">Source baseline</div>
+      <div>{fmt} 12.2.1, commit <code>208219daff58f2a7438f6931cc2ddc358acf33ef</code>, released 2026-11-07.</div>
+      <div class="colophon-label">Review</div>
+      <div>Independent technical review (comparison against the source, compile verification, and fact checking), and an independent language review of the Chinese manuscript (expression, structure, rhythm, and consistency).</div>
+    </div>
+    <p class="colophon-note">There is no magic in the typesetting. The folios in the page corners, the dot leaders in the table of contents, and the tables that break across pages are, like the text itself, readable, editable, and rebuildable.</p>
+    <div class="colophon-sign">Open Reading Project<span>·</span>First Edition · December 2026</div>
+  </div>
+</section>
+
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "colophon", "kind": "body", "start": 440, "totalPages": 467};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

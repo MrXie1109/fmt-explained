@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="zh-CN" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>app-b · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter appendix" data-appendix="app-b"><span class="anchor" id="app-b"></span><header class="chapter-opener appendix-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">APPENDICES / B</span></div><div class="chapter-number" aria-hidden="true">B</div><div class="chapter-heading"><div class="chapter-kicker">附录 B</div><h1 class="chapter-title"><span class="title-text">格式说明符速查</span></h1><p class="chapter-deck">{fmt} 12.2.1 的通用格式说明符、常用类型与边界行为。</p></div></header><div class="chapter-body"><p>本附录以 {fmt} 12.2.1 为准，压缩第 10–19 章的格式语法。它适合写代码时查阅，不替代完整说明。未列出的 chrono 说明符请查 <code>doc/syntax.md</code> 的 chrono 表。</p>
+<h2 id="sec-B-1-heading"><span class="anchor-inline" id="sec-B-1"></span><span class="secnum">B.1</span>替换字段</h2>
+<figure class="listing language-text"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 B-1</span><span class="listing-caption">text</span></figcaption><pre tabindex="0"><code>replacement_field ::= "{" [arg_id] [":" format_spec] "}"</code></pre></div><pre class="listing-rest" tabindex="0"><code>arg_id            ::= integer | identifier
+</code></pre></figure>
+<ul>
+<li><code>{}</code>：自动编号，从 0 起依次消费；不能与显式数字编号混用（<code>&quot;{0} {}&quot;</code> 与 <code>&quot;{} {0}&quot;</code> 都会报 <code>cannot switch</code>）。</li>
+<li><code>{2}</code>：下标从 0 起的参数；<code>{0}</code> 合法，<code>{01}</code> 非法。</li>
+<li><code>{name}</code>：命名参数，需用 <code>fmt::arg(&quot;name&quot;, v)</code> 或 <code>using namespace fmt::literals; &quot;name&quot;_a = v</code> 提供。</li>
+<li>自动字段后面可以跟命名字段（如 <code>&quot;{} {n}&quot;</code>）；一旦出现命名引用，自动模式被关闭；<code>&quot;{n} {}&quot;</code> 不是合法组合。</li>
+<li>字面量花括号写成 <code>{{</code> 与 <code>}}</code>；例：<code>&quot;{{{0}}}&quot;</code> 对 42 产生 <code>&quot;{42}&quot;</code>。</li>
+</ul>
+<h2 id="sec-B-2-heading"><span class="anchor-inline" id="sec-B-2"></span><span class="secnum">B.2</span>通用格式说明符</h2>
+<figure class="listing language-text"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 B-2</span><span class="listing-caption">text</span></figcaption><pre tabindex="0"><code>format_spec ::= [[fill]align][sign]["#"]["0"][width]["." precision]["L"][type]</code></pre></div><pre class="listing-rest" tabindex="0"><code>fill        ::= 非 "{"、非 "}" 的单个 Unicode 码点
+align       ::= "&lt;" | "&gt;" | "^"
+sign        ::= "+" | "-" | " "
+width       ::= 非负整数 | "{" [arg_id] "}"
+precision   ::= 非负整数 | "{" [arg_id] "}"
+type        ::= a A b B c d e E f F g G o p s x X ?
+</code></pre></figure>
+<p>顺序固定，不可乱序。<code>fill</code> 只在后面紧跟 <code>align</code> 时被识别为填充；否则它被当作别的内容。<code>0</code> 在 <code>sign</code>/<code>#</code> 后、<code>width</code> 前；若已有显式 <code>align</code>，<code>0</code> 被忽略对齐作用。<code>L</code> 只对算术类型有效（mini 不支持）。宽度是下限，不会截断值；精度可能截断字符串，对整型/字符/布尔/指针无效。</p>
+<h2 id="sec-B-3-heading"><span class="anchor-inline" id="sec-B-3"></span><span class="secnum">B.3</span>选项含义</h2>
+<table>
+<thead>
+<tr>
+<th>选项</th>
+<th>作用</th>
+<th>适用类型</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>&lt;</code></td>
+<td>左对齐，右侧填充</td>
+<td>全部</td>
+</tr>
+<tr>
+<td><code>&gt;</code></td>
+<td>右对齐，左侧填充</td>
+<td>全部</td>
+</tr>
+<tr>
+<td><code>^</code></td>
+<td>居中，奇数填充时多出的一个在右边</td>
+<td>全部</td>
+</tr>
+<tr>
+<td><code>+</code></td>
+<td>非负数前加 <code>+</code></td>
+<td>有符号整型、浮点</td>
+</tr>
+<tr>
+<td><code>-</code></td>
+<td>负数前加 <code>-</code>（默认）</td>
+<td>有符号整型、浮点</td>
+</tr>
+<tr>
+<td>空格</td>
+<td>非负数前加一个空格</td>
+<td>有符号整型、浮点</td>
+</tr>
+<tr>
+<td><code>#</code></td>
+<td>整型：加进制前缀；浮点：强制小数点、<code>g</code> 保留尾随零</td>
+<td>算术类型（mini 拒绝浮点 <code>#</code>）</td>
+</tr>
+<tr>
+<td><code>0</code></td>
+<td>数值零填充：符号/前缀在前，零在数字前</td>
+<td>数值、bool、char</td>
+</tr>
+<tr>
+<td><code>width</code></td>
+<td>最小字段显示宽度</td>
+<td>全部</td>
+</tr>
+<tr>
+<td><code>.precision</code></td>
+<td>浮点小数位/有效数字；字符串显示宽度上限</td>
+<td>浮点、字符串、C 字符串</td>
+</tr>
+<tr>
+<td><code>L</code></td>
+<td>使用 locale 的分组/小数点</td>
+<td>算术类型（mini 不支持）</td>
+</tr>
+<tr>
+<td><code>?</code></td>
+<td>调试表示：加引号，转义控制字符等</td>
+<td>char、string、cstring</td>
+</tr>
+</tbody>
+</table>
+<h2 id="sec-B-4-heading"><span class="anchor-inline" id="sec-B-4"></span><span class="secnum">B.4</span>呈现类型</h2>
+<table>
+<thead>
+<tr>
+<th>类型</th>
+<th>含义</th>
+<th>适用实参</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>d</code></td>
+<td>十进制</td>
+<td>整型、char、bool（默认）</td>
+</tr>
+<tr>
+<td><code>b</code> / <code>B</code></td>
+<td>二进制，<code>#</code> 加 <code>0b</code>/<code>0B</code></td>
+<td>同 <code>d</code></td>
+</tr>
+<tr>
+<td><code>o</code></td>
+<td>八进制，<code>#</code> 加 <code>0</code></td>
+<td>同 <code>d</code></td>
+</tr>
+<tr>
+<td><code>x</code> / <code>X</code></td>
+<td>十六进制，<code>#</code> 加 <code>0x</code>/<code>0X</code></td>
+<td>同 <code>d</code></td>
+</tr>
+<tr>
+<td><code>c</code></td>
+<td>写成一个字符</td>
+<td>整型、char（非 bool）</td>
+</tr>
+<tr>
+<td><code>s</code></td>
+<td>文本</td>
+<td>字符串、C 字符串、bool</td>
+</tr>
+<tr>
+<td><code>?</code></td>
+<td>调试表示</td>
+<td>字符、字符串、C 字符串</td>
+</tr>
+<tr>
+<td><code>e</code> / <code>E</code></td>
+<td>科学计数，精度为小数位（默认 6）</td>
+<td>浮点</td>
+</tr>
+<tr>
+<td><code>f</code> / <code>F</code></td>
+<td>定点，精度为小数位（默认 6）；大写影响 <code>inf</code>/<code>nan</code></td>
+<td>浮点</td>
+</tr>
+<tr>
+<td><code>g</code> / <code>G</code></td>
+<td>通用形式，精度为有效数字（默认 6，0 按 1），去除尾随零（<code>#</code> 则保留）</td>
+<td>浮点</td>
+</tr>
+<tr>
+<td><code>a</code> / <code>A</code></td>
+<td>十六进制有效数 + <code>p</code> 指数；<strong>总是带 <code>0x</code>/<code>0X</code></strong>，<code>#</code> 只强制小数点</td>
+<td>浮点</td>
+</tr>
+<tr>
+<td><code>p</code></td>
+<td>指针地址 <code>0x...</code></td>
+<td><code>void*</code>/<code>const void*</code>/空指针/C 字符串</td>
+</tr>
+</tbody>
+</table>
+<p>无显式类型时：整数 <code>d</code>、char <code>c</code>、bool 输出 <code>true</code>/<code>false</code>、浮点最短往返、字符串 <code>s</code>、指针 <code>p</code>。</p>
+<p><code>fmt::format(&quot;{:#x}&quot;, 42)</code> -&gt; <code>&quot;0x2a&quot;</code>，<code>{:#06x}</code> 对 254 -&gt; <code>&quot;0x00fe&quot;</code>，<code>{:+08d}</code> 对 120 -&gt; <code>&quot;+0000120&quot;</code>，<code>{:05}</code> 对 -42 -&gt; <code>&quot;-0042&quot;</code>，<code>{:&lt;05}</code> 对 -42 -&gt; <code>&quot;-42  &quot;</code>。</p>
+<h2 id="sec-B-5-heading"><span class="anchor-inline" id="sec-B-5"></span><span class="secnum">B.5</span>浮点默认与 <code>to_chars</code> 的差别</h2>
+<p>{fmt} 的无类型、无精度 <code>{}</code> 对 float/double 取最短往返表示；是否写成定点由十进制指数是否落在 <code>[-4, exp_upper)</code> 决定，<code>exp_upper = min(16, digits10+1)</code>（double 为 16，float 为 7）。</p>
+<p>因此 <code>1e-4</code> 写成 <code>0.0001</code>，<code>1e-5</code> 写成 <code>1e-05</code>，<code>1e15</code> 写成 <code>1000000000000000</code>，<code>1e16</code> 写成 <code>1e+16</code>。</p>
+<p><code>{:g}</code> 的有效数字与切换阈值是另一套规则，不要把两者混同。</p>
+<p>十六进制浮点示例：<code>{:a}</code> 对 1.5 -&gt; <code>0x1.8p+0</code>，对 1.0 -&gt; <code>0x1p+0</code>；<code>{:#a}</code> 对 1.0 -&gt; <code>0x1.p+0</code>。官方 syntax.md 里“<code>#</code> 添加 <code>0x</code> 前缀”的旧说法与 12.2.1 源码不符，应以这里的实测/源码为准。</p>
+<h2 id="sec-B-6-heading"><span class="anchor-inline" id="sec-B-6"></span><span class="secnum">B.6</span>字符串宽度与精度</h2>
+<p>窄字符串（<code>char</code>）的宽度与精度按“估计显示宽度”计：ASCII 1 列、CJK 与常见 emoji 2 列、组合/零宽另计；不会切开一个 UTF-8 码点。</p>
+<p><code>{:.3}</code> 对 <code>&quot;中文&quot;</code> -&gt; <code>&quot;中&quot;</code>；<code>{:.4}</code> 对 <code>&quot;🐱🐱🐱&quot;</code> -&gt; <code>&quot;🐱🐱&quot;</code>；<code>{:6}</code> 对 <code>&quot;中文&quot;</code> -&gt; <code>&quot;中文  &quot;</code>。</p>
+<p><code>{:?}</code> 对字符串加双引号并转义控制/特殊字符，有效的可打印非 ASCII 字符保留原样。</p>
+<p>宽字符字符串（<code>wchar_t</code> 等）的精度按代码单元数处理，语义不同。mini 只实现了简化宽度估计与基础转义，见第 25、32 章。</p>
+<h2 id="sec-B-7-heading"><span class="anchor-inline" id="sec-B-7"></span><span class="secnum">B.7</span>范围与 chrono（仅 {fmt}）</h2>
+<p>范围：<code>range_format_spec ::= [&quot;n&quot;] [range_type] [&quot;:&quot; range_underlying_spec]</code>，<code>range_type</code> 为 <code>s</code> 或 <code>?s</code>（仅字符元素），<code>n</code> 去掉外层括号；冒号后的内容交给元素 formatter。</p>
+<p>例：<code>{::#x}</code> 对 <code>vector&lt;int&gt;</code>，<code>{:n:n:#x}</code> 对 <code>vector&lt;vector&lt;int&gt;&gt;</code>。</p>
+<p>字符串/字符元素默认 debug（带引号/转义）。tuple 用圆括号，<code>n</code> 对 tuple 去掉括号与分隔符；map 用花括号与 <code>: </code>，set 用花括号。</p>
+<p><code>fmt::join(range, sep)</code> 只提供分隔符与元素级规格，不添加括号。</p>
+<p>chrono：<code>[[fill]align][width][&quot;.&quot; precision][chrono_specs]</code>，<code>chrono_specs</code> 由 <code>%</code> 转换与普通字符合成：<code>%Y %m %d %H %M %S %a %A %b %B %z %Z %Q %q %n %t %%</code> 等；<code>%Q/%q</code> 仅 duration，日历字段仅 <code>std::tm</code>/time_point；精度只对浮点 duration。</p>
+<p>示例：<code>{:%Y-%m-%d %H:%M:%S}</code>、<code>{:%Q %q}</code>、<code>{:.2%Q %q}</code>。</p>
+<p>详见 <code>doc/syntax.md</code> 的 chrono 全表。</p>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "app-b", "kind": "body", "start": 276};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

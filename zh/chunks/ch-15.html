@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ch-15 · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter" data-chapter="ch-15" data-part="part-2"><span class="anchor" id="ch-15"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART II / CHAPTER 15</span></div><div class="chapter-number" aria-hidden="true">15</div><div class="chapter-heading"><div class="chapter-kicker">第 15 章</div><h1 class="chapter-title"><span class="title-text">数字与文本：写入器的工艺</span></h1><p class="chapter-deck">符号、进位、前缀、零填充、Unicode 宽度与转义：看似琐碎，句句是细节。</p></div><div class="objectives"><div class="objectives-label">本章目标 <span>OBJECTIVES</span></div><ul><li>读懂整数写入中符号—绝对值表示、前缀字节打包与填充顺序</li><li>理解字符串的显示宽度精度、宽度与 debug 转义</li><li>能解释写字符、指针、bool 等类型时各自走哪条重载</li></ul></div></header><div class="chapter-body"><p>解析器把格式说明符变成了一组整数与标志位，接下来要有人把它们变成字符。{fmt} 把这一步称为 writer：<code>detail::write</code> 对每个值类型有一组重载，参数是输出迭代器、值、<code>format_specs</code>，有的还带 <code>locale_ref</code>。这一层没有复杂的类层次，真正复杂的是边界：最小值取负后的溢出、符号与零填充的位置、多字节填充字符、UTF-8 字符串的显示宽度，以及调试转义怎样与宽度一起计算。</p>
+<h2 id="sec-15-1-heading"><span class="anchor-inline" id="sec-15-1"></span><span class="secnum">15.1</span>write 重载的形状</h2>
+<p><code>detail::write</code> 的常见签名叫人一眼就能认出来：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 15-1</span><span class="listing-caption">writer 的几种典型重载</span><span class="listing-file">fmt/format.h</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">Char</span><span class="p">,</span><span class="w"> </span><span class="k">typename</span><span class="w"> </span><span class="nc">OutputIt</span><span class="p">,</span><span class="w"> </span><span class="k">typename</span><span class="w"> </span><span class="nc">T</span><span class="p">,</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">          </span><span class="n">FMT_ENABLE_IF</span><span class="p">(</span><span class="n">is_integral</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;::</span><span class="n">value</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="o">!</span><span class="n">std</span><span class="o">::</span><span class="n">is_same</span><span class="o">&lt;</span><span class="n">T</span><span class="p">,</span><span class="w"> </span><span class="kt">bool</span><span class="o">&gt;::</span><span class="n">value</span>
+<span class="w">                        </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="o">!</span><span class="n">std</span><span class="o">::</span><span class="n">is_same</span><span class="o">&lt;</span><span class="n">T</span><span class="p">,</span><span class="w"> </span><span class="n">Char</span><span class="o">&gt;::</span><span class="n">value</span><span class="p">)</span><span class="o">&gt;</span>
+<span class="n">FMT_CONSTEXPR</span><span class="w"> </span><span class="n">FMT_INLINE</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">write</span><span class="p">(</span><span class="n">OutputIt</span><span class="w"> </span><span class="n">out</span><span class="p">,</span><span class="w"> </span><span class="n">T</span><span class="w"> </span><span class="n">value</span><span class="p">,</span>
+<span class="w">                                    </span><span class="k">const</span><span class="w"> </span><span class="n">format_specs</span><span class="o">&amp;</span><span class="w"> </span><span class="n">specs</span><span class="p">,</span><span class="w"> </span><span class="n">locale_ref</span><span class="w"> </span><span class="n">loc</span><span class="p">)</span>
+<span class="w">    </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">basic_appender</span><span class="o">&lt;</span><span class="n">Char</span><span class="o">&gt;</span><span class="p">;</span>
+
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">Char</span><span class="p">,</span><span class="w"> </span><span class="k">typename</span><span class="w"> </span><span class="nc">OutputIt</span><span class="o">&gt;</span>
+<span class="n">FMT_CONSTEXPR</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">write</span><span class="p">(</span><span class="n">OutputIt</span><span class="w"> </span><span class="n">out</span><span class="p">,</span><span class="w"> </span><span class="n">Char</span><span class="w"> </span><span class="n">value</span><span class="p">,</span>
+<span class="w">                         </span><span class="k">const</span><span class="w"> </span><span class="n">format_specs</span><span class="o">&amp;</span><span class="w"> </span><span class="n">specs</span><span class="p">,</span><span class="w"> </span><span class="n">locale_ref</span><span class="w"> </span><span class="n">loc</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{})</span>
+<span class="w">    </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">OutputIt</span><span class="p">;</span>
+
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">Char</span><span class="p">,</span><span class="w"> </span><span class="k">typename</span><span class="w"> </span><span class="nc">OutputIt</span><span class="o">&gt;</span>
+<span class="n">FMT_CONSTEXPR</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">write</span><span class="p">(</span><span class="n">OutputIt</span><span class="w"> </span><span class="n">out</span><span class="p">,</span><span class="w"> </span><span class="n">basic_string_view</span><span class="o">&lt;</span><span class="n">Char</span><span class="o">&gt;</span><span class="w"> </span><span class="n">s</span><span class="p">,</span>
+<span class="w">                         </span><span class="k">const</span><span class="w"> </span><span class="n">format_specs</span><span class="o">&amp;</span><span class="w"> </span><span class="n">specs</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">OutputIt</span><span class="p">;</span>
+</code></pre></figure>
+<p>这些重载通过 <code>FMT_ENABLE_IF</code> 条件与 <code>is_integral</code>、<code>is_floating_point</code>、<code>is_same&lt;T, Char&gt;</code> 等 trait 区分，不会互相冲突。</p>
+<p><code>arg_formatter</code> 的 visitor 把已经知道类型的值交给它们；在无说明符的默认路径里，还有不带 <code>specs</code> 的 <code>write</code> 重载。</p>
+<p><code>write&lt;Char&gt;</code> 的 <code>Char</code> 是输出字符类型，对窄字符串是 <code>char</code>，对宽字符串可能是 <code>wchar_t</code>；对 <code>char</code> 的 writer 与对 <code>wchar_t</code> 的 writer 在细节上不同，尤其是 Unicode 宽度和转义部分。</p>
+<p><code>write</code> 返回推进后的输出迭代器，绝大多数调用最终会调用 <code>reserve(out, n)</code> 预留空间。对 <code>basic_appender&lt;Char&gt;</code>，<code>reserve</code> 返回一个 <code>reserve_iterator</code>，它的赋值就是 <code>push_back</code> 到缓冲区并可能触发增长；对裸指针或其它迭代器，有对应的薄包装。writer 只负责产生字符，缓冲区的分配与刷新由前面的 <code>buffer</code> 负责。</p>
+<h2 id="sec-15-2-heading"><span class="anchor-inline" id="sec-15-2"></span><span class="secnum">15.2</span>整数的符号、绝对值与前缀</h2>
+<p>整数的第一个难题是最小值。<code>std::numeric_limits&lt;int&gt;::min()</code> 取负后的正值无法用 int 表示，如果先 <code>-value</code> 再转无符号，会遇到未定义行为或有符号溢出。{fmt} 先把值转成对应的无符号宽度，再用无符号补码求绝对值：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 15-2</span><span class="listing-caption">符号与绝对值分离</span><span class="listing-file">fmt/format.h:2024-2053</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">T</span><span class="o">&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="n">FMT_CONSTEXPR</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">make_write_int_arg</span><span class="p">(</span><span class="n">T</span><span class="w"> </span><span class="n">value</span><span class="p">,</span><span class="w"> </span><span class="n">sign</span><span class="w"> </span><span class="n">s</span><span class="p">)</span>
+<span class="w">    </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">write_int_arg</span><span class="o">&lt;</span><span class="n">uint32_or_64_or_128_t</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">auto</span><span class="w"> </span><span class="n">prefix</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0u</span><span class="p">;</span>
+<span class="w">  </span><span class="k">auto</span><span class="w"> </span><span class="n">abs_value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">static_cast</span><span class="o">&lt;</span><span class="n">uint32_or_64_or_128_t</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;&gt;</span><span class="p">(</span><span class="n">value</span><span class="p">);</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">is_negative</span><span class="p">(</span><span class="n">value</span><span class="p">))</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="n">prefix</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mh">0x01000000</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="sc">'-'</span><span class="p">;</span>
+<span class="w">    </span><span class="n">abs_value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">abs_value</span><span class="p">;</span>
+<span class="w">  </span><span class="p">}</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">constexpr</span><span class="w"> </span><span class="kt">unsigned</span><span class="w"> </span><span class="n">prefixes</span><span class="p">[</span><span class="mi">4</span><span class="p">]</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="mh">0x1000000u</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="sc">'+'</span><span class="p">,</span><span class="w"> </span><span class="mh">0x1000000u</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="sc">' '</span><span class="p">};</span>
+<span class="w">    </span><span class="n">prefix</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">prefixes</span><span class="p">[</span><span class="k">static_cast</span><span class="o">&lt;</span><span class="kt">int</span><span class="o">&gt;</span><span class="p">(</span><span class="n">s</span><span class="p">)];</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">{</span><span class="n">abs_value</span><span class="p">,</span><span class="w"> </span><span class="n">prefix</span><span class="p">};</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p><code>write_int_arg</code> 的结构是 <code>{无符号绝对值, prefix}</code>。<code>prefix</code> 用四个字节编码：低三个字节放最多三个符号/前缀字符（比如 <code>-</code> 加 <code>0x</code>），最高字节放前缀长度。<code>0x01000000 | '-'</code> 把 <code>-</code> 放进最低字节，并在最高字节写 1；后续 <code>prefix_append</code> 会在已有前缀后再添字符并增加长度。这样符号与基数前缀不会在写入时单独分配字符串，也能被 <code>write_padded</code> 当成总宽度的一部分。</p>
+<p><code>is_negative(value)</code> 对无符号类型总为 false，对有符号类型检查 <code>&lt; 0</code>。<code>uint32_or_64_or_128_t&lt;T&gt;</code> 把输入整型映射到 32、64 或 128 位的无符号类型，具体取决于 T 的大小与是否支持 <code>__int128</code>。<code>abs_value = 0 - abs_value</code> 在无符号域内完成模运算，对 <code>INT_MIN</code> 得到 <code>0x80000000</code>，恰好是所需的无符号大小。</p>
+<p>进制转换由 <code>do_format_decimal</code>、<code>do_format_base2e</code> 与 <code>count_digits</code> 完成。</p>
+<p>十进制把整数反复除以 100（一次产生两位数字，查一个两位数字表），最后一位单独处理，所以 <code>write2digits</code> 在指数、年份、两位数的组合里也经常出现。</p>
+<p>二、八、十六进制共用 <code>format_base2e</code>，参数 <code>bits = 1/3/4</code> 表示每 3 位二进制对应一个八进制数字、每 4 位对应一个十六进制数字。</p>
+<p><code>count_digits&lt;N&gt;</code> 先估算目标进制下的位数，用来分配临时栈缓冲或预留输出空间。</p>
+<p>缓冲大小按 <code>num_bits&lt;T&gt;()</code> 取，足以容纳最宽的值，避免每次计算长度。</p>
+<p>进制前缀在 <code>write_int</code> 里拼入 <code>prefix</code>：</p>
+<ul>
+<li>二进制、十六进制在 <code>#</code> 时分别加 <code>0b</code>/<code>0B</code> 或 <code>0x</code>/<code>0X</code>，大小写跟随类型字符；</li>
+<li>八进制在 <code>#</code> 且当前精度不大于当前位数时加一个 <code>0</code>，否则数字本身已经表明进制；</li>
+<li>十进制的 <code>#</code> 没有额外前缀。</li>
+</ul>
+<h2 id="sec-15-3-heading"><span class="anchor-inline" id="sec-15-3"></span><span class="secnum">15.3</span>填充顺序与零填充</h2>
+<p>带宽度与对齐的整数，最终都交给 <code>write_int</code> 的一个分支。它先算 <code>num_digits</code> 和前缀长度，然后按情况的复杂度选择快捷路径：没有宽度、也没有精度（由内部标志表示）时，直接预留并写入前缀与数字；否则调用 <code>write_padded</code>。<code>write_padded</code>（<code>format.h:1712-1729</code>）接收两个尺寸：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 15-3</span><span class="listing-caption">宽度看显示宽度，预留看代码单元</span><span class="listing-file">fmt/format.h（简化）</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">Char</span><span class="p">,</span><span class="w"> </span><span class="n">align</span><span class="w"> </span><span class="n">default_align</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">align</span><span class="o">::</span><span class="n">left</span><span class="p">,</span><span class="w"> </span><span class="k">typename</span><span class="w"> </span><span class="nc">OutputIt</span><span class="p">,</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">          </span><span class="k">typename</span><span class="w"> </span><span class="nc">F</span><span class="o">&gt;</span>
+<span class="n">FMT_CONSTEXPR</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">write_padded</span><span class="p">(</span><span class="n">OutputIt</span><span class="w"> </span><span class="n">out</span><span class="p">,</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">format_specs</span><span class="o">&amp;</span><span class="w"> </span><span class="n">specs</span><span class="p">,</span>
+<span class="w">                                </span><span class="kt">size_t</span><span class="w"> </span><span class="n">size</span><span class="p">,</span><span class="w"> </span><span class="kt">size_t</span><span class="w"> </span><span class="n">width</span><span class="p">,</span><span class="w"> </span><span class="n">F</span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="n">f</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">OutputIt</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kt">unsigned</span><span class="w"> </span><span class="n">spec_width</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">to_unsigned</span><span class="p">(</span><span class="n">specs</span><span class="p">.</span><span class="n">width</span><span class="p">);</span>
+<span class="w">  </span><span class="kt">size_t</span><span class="w"> </span><span class="n">padding</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">spec_width</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="n">width</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="n">spec_width</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">width</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
+<span class="w">  </span><span class="kt">size_t</span><span class="w"> </span><span class="n">left_padding</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">padding</span><span class="w"> </span><span class="o">&gt;&gt;</span><span class="w"> </span><span class="n">shifts</span><span class="p">[</span><span class="k">static_cast</span><span class="o">&lt;</span><span class="kt">int</span><span class="o">&gt;</span><span class="p">(</span><span class="n">specs</span><span class="p">.</span><span class="n">align</span><span class="p">())];</span>
+<span class="w">  </span><span class="kt">size_t</span><span class="w"> </span><span class="n">right_padding</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">padding</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">left_padding</span><span class="p">;</span>
+<span class="w">  </span><span class="k">auto</span><span class="w"> </span><span class="n">it</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">reserve</span><span class="p">(</span><span class="n">out</span><span class="p">,</span><span class="w"> </span><span class="n">size</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="n">padding</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="n">specs</span><span class="p">.</span><span class="n">fill_size</span><span class="p">());</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">left_padding</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="mi">0</span><span class="p">)</span><span class="w"> </span><span class="n">it</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">fill</span><span class="o">&lt;</span><span class="n">Char</span><span class="o">&gt;</span><span class="p">(</span><span class="n">it</span><span class="p">,</span><span class="w"> </span><span class="n">left_padding</span><span class="p">,</span><span class="w"> </span><span class="n">specs</span><span class="p">);</span>
+<span class="w">  </span><span class="n">it</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">f</span><span class="p">(</span><span class="n">it</span><span class="p">);</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">right_padding</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="mi">0</span><span class="p">)</span><span class="w"> </span><span class="n">it</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">fill</span><span class="o">&lt;</span><span class="n">Char</span><span class="o">&gt;</span><span class="p">(</span><span class="n">it</span><span class="p">,</span><span class="w"> </span><span class="n">right_padding</span><span class="p">,</span><span class="w"> </span><span class="n">specs</span><span class="p">);</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">base_iterator</span><span class="p">(</span><span class="n">out</span><span class="p">,</span><span class="w"> </span><span class="n">it</span><span class="p">);</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p><code>size</code> 是输出占用的代码单元数，用来预留缓冲区；<code>width</code> 是终端列宽，用来决定填充多少个填充字符。</p>
+<p>对 ASCII 数字，二者相等；对包含 CJK 的字符串或宽字符输出，二者可能不同。</p>
+<p><code>padding</code> 是 <code>spec.width - width</code>（在下限意义下）；<code>shifts</code> 那张小字符串把 <code>align::left</code>、<code>align::right</code>、<code>align::center</code> 分别映射成左填充的不同比例：左对齐全推到右边，右对齐全推到左边，居中让 <code>left_padding = padding &gt;&gt; 1</code>，于是奇数填充多出的一个落到右边。</p>
+<p><code>default_align</code> 在字符串 writer 中是 <code>left</code>，在数字 writer 中是 <code>right</code>。</p>
+<p>填充字符由 <code>specs.fill_size()</code> 与 <code>specs.fill&lt;Char&gt;()</code> 取得，<code>fill&lt;Char&gt;</code> 对单字符填充调用 <code>fill_n</code>，对多代码单元填充逐次复制整个码点。<code>reserve</code> 预留的字节数是 <code>size + padding * fill_size()</code>，而不是 <code>size + padding</code>；这一点对中文填充很重要，一个“列”的填充可能占 3 个 UTF-8 字节。</p>
+<p>整数的零填充在 <code>write_int</code> 内部被单独处理，而不是简单地把填充设为 <code>0</code>。</p>
+<p><code>size_padding</code> 计算逻辑是：若 <code>align::numeric</code>，填充长度变成 <code>width - size</code>，并且填充是在<strong>前缀之后</strong>插入的；否则若精度大于位数，也会在前面补零。</p>
+<p><code>write_padded</code> 的输出 lambda 依次写前缀、精度零、数字。于是 <code>fmt::format(&quot;{:05}&quot;, -42)</code> 得到 <code>-0042</code>，而不是 <code>00-42</code>；<code>fmt::format(&quot;{:#08x}&quot;, 0x2a)</code> 得到 <code>0x00002a</code>。</p>
+<p>当用户显式写了 <code>&lt;</code>、<code>&gt;</code> 或 <code>^</code> 时，解析器把对齐设成非 numeric，<code>0</code> 选项不改变它，因此 <code>{:&lt;05}</code> 对 <code>-42</code> 得到 <code>-42  </code>，零填充被忽略。</p>
+<p><code>FMT_USE_LOCALE</code> 打开且说明符带 <code>L</code> 时，整数会先试 <code>write_loc</code>。</p>
+<p><code>write_loc</code> 通过 <code>format_facet&lt;std::locale&gt;</code> 取 locale 的分组与小数点（对整数只有分组），如果该 facet 能处理这个值，就直接以带分组的路径写出；失败则回退到普通 <code>write_int</code>。</p>
+<p>分组实现 <code>digit_grouping</code> 维护一个状态机，按 <code>numpunct::grouping()</code> 给出的组大小计数，再在数字之间插入 <code>thousands_sep()</code>；它把分组后的总长度交给填充逻辑。</p>
+<p><code>L</code> 只对算术类型有效，未提供 locale 时 <code>locale_ref::get</code> 回退到默认构造的 <code>std::locale</code>（通常是 C++ 全局 locale 的拷贝）。</p>
+<h2 id="sec-15-4-heading"><span class="anchor-inline" id="sec-15-4"></span><span class="secnum">15.4</span>字符串：宽度用显示列，截断用显示列</h2>
+<p>窄字符串的 writer 在 <code>format.h:2196-2276</code>。没有宽度、没有精度且不是 debug 类型时，直接 <code>copy&lt;char&gt;</code>，这是最短的路径。需要宽度或精度时，它先遍历码点，累加 <code>display_width_of(cp)</code>，直到达到 <code>display_width_limit</code>（精度；没有精度则无限）再停止。<code>size</code> 同时累计实际要复制的代码单元数，最后把 <code>size</code> 与累计的 <code>display_width</code> 交给 <code>write_padded</code>。</p>
+<p>这与许多格式化库按 <code>std::string::size()</code> 做截断不同。<code>std::string::size()</code> 是字节数；UTF-8 下一个汉字占 3 个字节，<code>{:.4}</code> 若按字节截断，可能得到一个破 UTF-8 序列。{fmt} 的路径是按码点处理并估计显示宽度：宽字符与 emoji 通常记 2 列，ASCII 记 1 列，组合字符或零宽字符按表决定。达到上限后不会把当前码点截一半，所以精度是“不超过（或尽量不超过）这些显示列”的边界，而不是严格等于。我们前面看到的 <code>{:.3}</code> 对 <code>&quot;中文&quot;</code> 输出 <code>&quot;中&quot;</code>，因为剩下的 1 列装不下宽度为 2 的“文”。</p>
+<p><code>display_width_of</code> 的表是估计值（<code>format.h:640-680</code> 附近）：它覆盖东亚宽字符区、韩文音节、宽表情符号等常见范围，不进行完整 Unicode 的 East Asian Width 或 grapheme cluster 分析。对排版关键的终端场景，这个估计足够好，也比引入完整 ICU 或庞大的 Unicode 表更便宜；对严格的排版软件，它不能作为最终的列宽算法。{fmt} 文档使用“estimated display width”而不是“Unicode 显示宽度”，就是这个原因。组合字符与 ZWJ 序列的宽度处理仍有可能与终端不同，源码的边界需要按具体版本看待。</p>
+<p>宽字符视图的 writer（<code>Char</code> 不是 <code>char</code>，<code>format.h:2278-2304</code>）走的是另一条：它按 <code>Char</code> 代码单元的数量截断（<code>specs.precision &lt; size</code> 时改 <code>size</code>），debug 形式先写进 <code>counting_buffer&lt;Char&gt;</code> 再计长度，填充则用 <code>write_padded</code>。这条路径不对 UTF-16 代理对做额外合并，与窄字符串的显示宽度模型不同。不要在跨字符类型的表格代码里把两者当成同一套语义。</p>
+<h2 id="sec-15-5-heading"><span class="anchor-inline" id="sec-15-5"></span><span class="secnum">15.5</span>字符、布尔、指针与空字符串</h2>
+<p>字符 <code>Char</code> 的 writer 在 <code>format.h:2184-2198</code> 附近先把值交给 <code>check_char_specs</code>：如果说明了 <code>c</code>、<code>?</code> 或为空，并且没有符号、<code>#</code>、numeric 对齐，就直接 <code>write_char</code>；否则把字符按底层无符号整数处理，调用整数的 writer。</p>
+<p>这就是 <code>fmt::format(&quot;{:d}&quot;, 'A')</code> 得到 <code>65</code>、<code>fmt::format(&quot;{:c}&quot;, 65)</code> 得到 <code>A</code> 的原因。</p>
+<p><code>write_char</code> 本身只是把字符填入 <code>write_padded</code> 的 lambda，debug 类型时调用 <code>write_escaped_char</code>。</p>
+<p><code>bool</code> 的 writer 简单却容易被忽略（<code>format.h:3625-3634</code>）：如果没有类型或类型是 <code>s</code>，它用 <code>write_bytes(&quot;true&quot;/&quot;false&quot;)</code>；否则把 <code>value ? 1 : 0</code> 交给整数 writer。</p>
+<p>因此 <code>fmt::format(&quot;{:d}&quot;, true)</code> 得到 <code>1</code>，<code>fmt::format(&quot;{:s}&quot;, false)</code> 得到 <code>false</code>，而 <code>{c}</code> 对 bool 被解析器拒绝。</p>
+<p>布尔值没有单独一套 ASCII 二进制表示逻辑，它借用整数的数值 writer 与字符串的默认 writer。</p>
+<p>指针的 writer 是 <code>write_ptr</code>（<code>format.h:1749-1762</code>）：先按十六进制计算 <code>num_digits</code>，加上 <code>0x</code> 两个字符，写入 <code>0x</code> 前缀，然后调用 <code>format_base2e&lt;Char&gt;(4, ...)</code>。</p>
+<p>无说明符的 <code>write(out, const void*)</code> 走一条不填充的快速路径；带说明符时调用 <code>write_padded</code> 并默认右对齐。</p>
+<p><code>nullptr</code> 的默认输出是 <code>0x0</code>；C 字符串若使用 <code>p</code>，按字符地址输出，若使用 <code>s</code> 或为空，先检查指针是否为空，空则报 <code>string pointer is null</code>。</p>
+<p>普通对象指针（如 <code>int*</code>）在类型映射阶段就被拒绝，不能靠 cast 成 <code>void*</code> 以外的办法“偷偷”格式化成地址。</p>
+<h2 id="sec-15-6-heading"><span class="anchor-inline" id="sec-15-6"></span><span class="secnum">15.6</span>转义与 debug 表示</h2>
+<p><code>{:?}</code> 的字符串表示由 <code>write_escaped_string</code> 产生：先写开引号 <code>&quot;</code>，遍历码点，若 <code>needs_escape(cp)</code> 为真则用 <code>write_escaped_cp</code> 写出转义，最后写闭引号。</p>
+<p><code>write_escaped_cp</code> 对 <code>\n</code>、<code>\t</code>、<code>\r</code>、<code>\&quot;</code>、<code>\\</code> 等使用常见 C 转义；对不可打印或无效序列按码点范围写 <code>\xNN</code>、<code>\uNNNN</code> 或 <code>\UNNNNNNNN</code>，具体分支在 <code>format.h:1815-1846</code>。</p>
+<p>ASCII 可打印字符原样写出；有效的 UTF-8 非 ASCII 可打印字符（例如“中”“🐱”）保持原样，不会被强行转成 <code>\u</code> 序列。</p>
+<p>这意味着 debug 输出更适合人读，但并不是 JSON 字符串字面量的完整转义器（JSON 对引号、反斜线、控制字符的要求与它部分重合，但字节级规则不完全相同）。</p>
+<p>字符的 debug 形式用单引号包住一个码点，<code>write_escaped_char</code> 对单引号自身做转义。</p>
+<p><code>?</code> 对 char 接受宽度、不接受精度；字符串 debug 的精度按转义后的显示宽度截断，开闭引号也算进宽度。</p>
+<p><code>write</code> 的窄字符串分支里，<code>display_width</code> 一开始已经计入 1（开引号），闭引号只在还有剩余宽度时计入；需要宽度填充时，<code>size</code> 是实际要写的代码单元数，<code>display_width</code> 是含引号的显示宽度。</p>
+<p>这种“先数宽度、再决定截到哪里”的双计数，只保证写出的显示宽度不超过上限；它并不保证转义序列完整：<code>{:.4?}</code> 对含 ESC 的字符串可能得到只写到 <code>&quot;a\x</code> 的结果。</p>
+<p>调试形式与显示宽度的交互有一个直接后果：<code>{:?}</code> 的引号、反斜线、<code>\xNN</code> 这样的转义序列每个 ASCII 字符各占一列；一个控制字符可能在输出中变成四个字符 <code>\x1b</code>，其显示宽度也变成 4。<code>{:10?}</code> 的宽度是按转义后的文本计算的，而不是按原字符串。<code>precision</code> 同样如此，因此 <code>{:.4?}</code> 可能只放下一个转义序列的开头部分；<code>write</code> 通过 <code>bounded_output_iterator</code> 限制写出的字符数，保证不会越过限制。对日志或调试输出，这种可预测的截断比按字节截断更有用。</p>
+<h2 id="sec-15-u7-heading" class="unnumbered"><span class="anchor-inline" id="sec-15-u7"></span>本章小结</h2>
+<p>整数路径先把值转换为无符号绝对值与压缩的前缀，再按进制写出数字；零填充在前缀之后，显式对齐会覆盖它。字符串路径按码点与估计显示宽度计算截断和填充，处理 UTF-8 时不会从中间切开码点，也避免把字节数当作列数。字符、布尔、指针各有自己的分发规则；debug 表示通过转义把不可打印字符变成可见序列，并按转义后的文本计算宽度。writer 的输入始终是 <code>format_specs</code> 与值，输出始终是迭代器，这两条边界让它可以独立于解析器与类型擦除层测试。</p>
+<h2 id="sec-15-u8-heading" class="unnumbered"><span class="anchor-inline" id="sec-15-u8"></span>思考与练习</h2>
+<ol>
+<li>对 <code>int x = std::numeric_limits&lt;int&gt;::min();</code> 调用 <code>fmt::format(&quot;{:d}&quot;, x)</code>。在 <code>make_write_int_arg</code> 里跟踪 <code>abs_value</code> 的每一位，说明为什么没有有符号溢出。</li>
+<li>分别计算 <code>fmt::format(&quot;{:08x}&quot;, 0x2a)</code>、<code>fmt::format(&quot;{:#08x}&quot;, 0x2a)</code>、<code>fmt::format(&quot;{:&lt;#08x}&quot;, 0x2a)</code> 的结果，并解释前缀、零、填充三者各自在哪个阶段加入。</li>
+<li>写一个函数，按 <code>{:&gt;10}</code> 格式化包含 <code>&quot;中文&quot;</code>、<code>&quot;🐱&quot;</code> 与一个组合音标的字符串。打印每个字符的 <code>display_width_of</code> 结果，比较 {fmt} 的估计值与终端的实际显示。</li>
+<li>读 <code>write_escaped_cp</code>（<code>format.h:1815-1846</code>），列出它使用 <code>\x</code>、<code>\u</code>、<code>\U</code> 的码点范围。为什么一个有效的可打印中文字符不会被转成 <code>\u</code> 序列？</li>
+<li>如果 <code>write_padded</code> 把 <code>reserve(out, size + padding * specs.fill_size())</code> 改为只加 <code>size + padding</code>，什么输入会导致缓冲区越界？构造一个使用多字节填充字符的例子。</li>
+</ol>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "ch-15", "kind": "body", "start": 126};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

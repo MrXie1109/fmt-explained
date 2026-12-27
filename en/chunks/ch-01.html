@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ch-01 · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter" data-chapter="ch-01" data-part="part-1"><span class="anchor" id="ch-01"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART I / CHAPTER 01</span></div><div class="chapter-number" aria-hidden="true">01</div><div class="chapter-heading"><div class="chapter-kicker">Chapter 1</div><h1 class="chapter-title"><span class="title-text">The Three Dilemmas of Formatting</span></h1><p class="chapter-deck">Before praising {fmt}, look closely at the problems printf, iostreams, and hand-written concatenation each left behind for later authors.</p></div><div class="objectives"><div class="objectives-label">Chapter objectives <span>OBJECTIVES</span></div><ul><li>Explain the three jobs a formatting function does at once: parsing, dispatch, and rendering</li><li>Explain printf&#x27;s type-safety gaps and the state and performance costs of iostreams</li><li>Name the five axes for judging a formatting library: safety, performance, readability, extensibility, and compile-time capability</li></ul></div></header><div class="chapter-body"><p>Putting <code>42</code> into a sentence looks like the least mentally demanding job a function library could have.</p>
+<p>But turning it into a library that people are willing to depend on in large projects raises one layer of trouble after another: does the format string use <code>{}</code> or <code>%d</code>?</p>
+<p>Is the argument a <code>double</code> or an <code>int</code>? Where does the width come from, and should digits be grouped according to local convention?</p>
+<p>Should an error be rejected at compile time or throw an exception at runtime?</p>
+<p>The shape of a formatting library is almost entirely determined by how it answers these groups of questions.</p>
+<p>Before opening the source code of {fmt}, it is easier to understand why the templates, unions, and function pointers that follow exist by lining up three common approaches and seeing who each approach leaves with the hard problems.</p>
+<h2 id="sec-1-1-heading"><span class="anchor-inline" id="sec-1-1"></span><span class="secnum">1.1</span>One function, three jobs</h2>
+<p>Even implementing only <code>format(&quot;{} + {} = {}&quot;, a, b, a + b)</code> already involves three distinct tasks.</p>
+<p>The first is reading the format string. How braces are escaped to produce a literal brace, which argument fills each <code>{}</code>, how width and precision after the colon are interpreted, and where an error occurred. This layer cares only about text; it does not know whether <code>a</code> is an integer or a string.</p>
+<p>The second is choosing a representation. The same integer can be written in decimal or hexadecimal, zero-padded with a sign, or grouped according to the locale. The same floating-point value can use the shortest round-trip representation, fixed-point notation, or scientific notation. The choice depends on the type of the value and on the format specifier.</p>
+<p>The third is writing the result out. The destination might be a <code>std::string</code>, a preallocated character array, a tail iterator for some container, or even a <code>FILE*</code> directly. Writing also has to handle buffering, alignment, truncation, and exception safety.</p>
+<p>If these three jobs are mixed into one function, the result is usually a large function whose instantiations keep multiplying with the parameter types.</p>
+<p>If a separate function is written for every type, the result is plenty of duplicated code.</p>
+<p>Looking at the designs {fmt} arrived at over time, nearly all of them answer the same question: how can text parsing and type dispatch each do their own job without leaving unnecessary copies and indirect calls between them?</p>
+<h2 id="sec-1-2-heading"><span class="anchor-inline" id="sec-1-2"></span><span class="secnum">1.2</span>printf's contract is only as good as your memory</h2>
+<p>The C standard library's <code>printf</code> packs these three jobs into a single variadic call.</p>
+<p>The format string is a small language, with <code>%d</code>, <code>%08x</code>, and <code>%.3f</code> as opcodes and the trailing arguments as operands.</p>
+<p>Type checking is not part of the <code>printf</code> interface: compilers help only when they perform static diagnostics on a literal format string.</p>
+<p>The rest of the time, whether the format string and the arguments agree is entirely up to what the programmer remembers.</p>
+<p><code>printf</code> is a variadic function. Arguments undergo default argument promotions when passed, so <code>float</code> becomes <code>double</code> and narrow integer types become <code>int</code>, while the <code>...</code> wipes out the type information.</p>
+<p>All the function definition sees is <code>const char* fmt</code> and an untyped expanse of stack data.</p>
+<p>When a format string is wrong, the compiler usually generates code as usual, and at runtime the program reads meaningless values or even corrupts memory.</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 1-1</span><span class="listing-caption">This code may not produce a compile error</span><span class="listing-file">printf-type-hole.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;cstdio&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code>
+<span class="kt">int</span><span class="w"> </span><span class="nf">main</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">std</span><span class="o">::</span><span class="n">printf</span><span class="p">(</span><span class="s">"%d</span><span class="se">\n</span><span class="s">"</span><span class="p">,</span><span class="w"> </span><span class="mf">3.14</span><span class="p">);</span><span class="w">   </span><span class="c1">// the format string promises int, but the argument is double</span>
+<span class="w">  </span><span class="n">std</span><span class="o">::</span><span class="n">printf</span><span class="p">(</span><span class="s">"%s</span><span class="se">\n</span><span class="s">"</span><span class="p">,</span><span class="w"> </span><span class="mi">42</span><span class="p">);</span><span class="w">     </span><span class="c1">// the format string promises char*, but the argument is int</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>With <code>-Wformat</code>, GCC and Clang check literal format strings quite thoroughly, and MSVC has similar analysis.</p>
+<p>But as soon as the format string comes from a variable, a configuration file, or a translation table, those checks essentially stop working.</p>
+<p>There is also an often overlooked fact about <code>printf</code>: positional arguments are a POSIX extension, so <code>%2$d</code> is not portable ISO C and should be used with care on Windows.</p>
+<p>That does not make <code>printf</code> useless. Its calling convention is simple, it suits output of known fundamental types, and very fast implementations are possible.</p>
+<p>{fmt} itself provides <code>fmt::printf</code> in <code>fmt/printf.h</code>, adding type-safety checks and positional arguments.</p>
+<p>Chapter 19 shows how this layer sits on top of the main engine.</p>
+<p>What is worth remembering here is <code>printf</code>'s original contract: the format string is an assertion about the data in <code>...</code>, and the compiler verifies that assertion for you only when you are lucky.</p>
+<p><code>%n</code> is another old problem. It outputs no characters; instead, it writes the number of characters written so far back through an <code>int*</code>.</p>
+<p>An untrusted format string can therefore turn into an arbitrary-address write.</p>
+<p>{fmt}'s <code>printf</code> implementation does not provide <code>%n</code>, and the main API has no such reverse read/write operation at all.</p>
+<p>Safety and expressiveness are not orthogonal; sometimes having one fewer feature is part of the security design.</p>
+<h2 id="sec-1-3-heading"><span class="anchor-inline" id="sec-1-3"></span><span class="secnum">1.3</span>iostreams: once the types are right</h2>
+<p>C++ iostreams take a different path. They break formatting into a series of <code>operator&lt;&lt;</code> overloads, and the compiler chooses which function to call through overload resolution.</p>
+<p>A user type can join the system by defining <code>operator&lt;&lt;(std::ostream&amp;, const T&amp;)</code> in the same namespace as the type.</p>
+<p>The format string is no longer a type assertion, so safety improves immediately.</p>
+<p>The cost shifts to three places. First, expressiveness.</p>
+<p>Width, fill, base, and precision are all set by manipulators that change the stream's state, and each manipulator affects only the next output operation.</p>
+<p>Producing an aligned table with fixed-width columns soon turns the code into a long string of <code>&lt;iomanip&gt;</code> calls.</p>
+<p>Second, overhead. Each insertion constructs a <code>sentry</code>, checks stream state, and passes through virtual functions of the <code>streambuf</code>.</p>
+<p>Every number may trigger a locale facet and virtual dispatch to <code>num_put</code>.</p>
+<p>Third, error handling. <code>std::ios_base::failure</code> is tangled up with stream state and the exception mask, so the control flow is not exactly lightweight when something goes wrong.</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 1-2</span><span class="listing-caption">The same task written two ways</span><span class="listing-file">iostream-table.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;iomanip&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;iostream&gt;</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;string&gt;</span>
+
+<span class="kt">void</span><span class="w"> </span><span class="nf">print_row</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="o">&amp;</span><span class="w"> </span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">value</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">std</span><span class="o">::</span><span class="n">cout</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">left</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">setw</span><span class="p">(</span><span class="mi">12</span><span class="p">)</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="n">name</span>
+<span class="w">            </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">right</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">setw</span><span class="p">(</span><span class="mi">6</span><span class="p">)</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">setfill</span><span class="p">(</span><span class="sc">'0'</span><span class="p">)</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="n">value</span>
+<span class="w">            </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="sc">'\n'</span><span class="p">;</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>This code has no safety hole; the problem lies elsewhere.</p>
+<p>Once a <code>std::setfill</code> is inserted along the way, every later output that does not explicitly reset it may be affected.</p>
+<p>A stream is a mutable object, whereas a format is a local, copyable description.</p>
+<p>{fmt}'s <code>fmt::format_specs</code> is an ordinary stack value: it is parsed once and then passed to the writer, making it naturally suited to reuse and comparison.</p>
+<p>iostreams attach that state to an object that lives longer than a single formatting operation.</p>
+<p>iostreams also have a less obvious advantage: their integration with <code>std::locale</code>, <code>std::time_put</code>, and custom <code>num_put</code> facets is part of the standard library, and a great deal of older code relies on it.</p>
+<p>{fmt} never set out to replace every use of iostreams, which is why it later provided <code>fmt/ostream.h</code>, allowing types that support <code>operator&lt;&lt;</code> to be formatted as well (Chapter 19).</p>
+<p>The relationship between the two systems is more a matter of connection points at their respective boundaries.</p>
+<h2 id="sec-1-4-heading"><span class="anchor-inline" id="sec-1-4"></span><span class="secnum">1.4</span>The illusion of string concatenation</h2>
+<p>The most straightforward alternative is to concatenate strings directly:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 1-3</span><span class="listing-caption">It works, but leaves the rules to the caller</span><span class="listing-file">concat.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;string&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code>
+<span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="nf">row</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="o">&amp;</span><span class="w"> </span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">value</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">name</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="s">":"</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">to_string</span><span class="p">(</span><span class="n">value</span><span class="p">);</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>It is flexible, compiles quickly, and has no mysterious macros.</p>
+<p>The trouble starts once you care about alignment, dates, hex, decimal places, or localization: every call site has to reimplement the same rules.</p>
+<p>Callers begin writing <code>std::setw</code>-style logic, or using <code>snprintf</code> to format into a buffer and then finding a way to add zero padding.</p>
+<p><code>std::to_chars</code>, introduced in C++17, solves the problem of converting numeric values to characters quickly and without locale dependence, but it still does not handle format specifiers, string width, containers, or dates.</p>
+<p>Its place is that of a low-level conversion routine, not a complete formatting system.</p>
+<p>A large program often contains logging, tables, error messages, serialized text, and user-facing interface text all at once.</p>
+<p>If all of that output is left to hand-written concatenation, the first thing to fail is not performance but consistency: the same amount gets three different decimal conventions in three modules, and the same error code appears in two different bases in two places.</p>
+<p>This is also where the value of formatting lies: it makes “how to display something” a single decision that can be reviewed, tested, and replaced.</p>
+<h2 id="sec-1-5-heading"><span class="anchor-inline" id="sec-1-5"></span><span class="secnum">1.5</span>Five axes for evaluating a formatting library</h2>
+<p>Putting the three approaches in one table does not require rushing to declare a winner. They occupy different positions along different axes.</p>
+<table>
+<thead>
+<tr>
+<th>Axis</th>
+<th>printf style</th>
+<th>iostreams</th>
+<th>Hand-written concatenation</th>
+<th>{fmt}'s goal</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Type safety</td>
+<td>Weak; relies on the format string and arguments agreeing</td>
+<td>Strong; depends on overloading</td>
+<td>Depends on the hand-written code</td>
+<td>Validates format strings at compile time, rejects mismatches at runtime</td>
+</tr>
+<tr>
+<td>Hot-path cost</td>
+<td>Usually very low</td>
+<td>More state, sentries, and virtual dispatch</td>
+<td>Depends on the implementation</td>
+<td>Sequential writes, small value-stack representation, per-type specialization</td>
+</tr>
+<tr>
+<td>Expressiveness</td>
+<td>Aimed at C fundamental types and POSIX extensions</td>
+<td>Relies on manipulators and locale facets</td>
+<td>Whatever you write</td>
+<td>Unified format specifiers, reusable nested specs</td>
+</tr>
+<tr>
+<td>Extensibility</td>
+<td>Essentially none; the set of fundamental types is fixed</td>
+<td>Through <code>operator&lt;&lt;</code></td>
+<td>Your own conventions</td>
+<td>Two extension routes: <code>formatter&lt;T&gt;</code> and <code>format_as</code></td>
+</tr>
+<tr>
+<td>Compile-time capability</td>
+<td>May warn on literals</td>
+<td>Limited</td>
+<td>Usually none</td>
+<td>Format-string checking, compile-time parsing with <code>FMT_COMPILE</code></td>
+</tr>
+</tbody>
+</table>
+<p>Two of these columns need some qualification.</p>
+<p><code>printf</code> does not necessarily win on hot-path cost: format parsing, locale handling, and locking all depend on the implementation.</p>
+<p>iostreams' compile-time capability is not zero either; overload resolution rejects types for which no <code>operator&lt;&lt;</code> exists.</p>
+<p>It just does not check the string. {fmt}'s compile-time validation likewise depends on compiler capabilities, whether the format string is given as a literal, and whether a custom <code>formatter</code> implements <code>parse</code> correctly.</p>
+<p>When evaluating a library, separating “in principle it can” from “at this call site it actually does” avoids a lot of arguing.</p>
+<h2 id="sec-1-6-heading"><span class="anchor-inline" id="sec-1-6"></span><span class="secnum">1.6</span>{fmt}'s choice</h2>
+<p>{fmt}'s public interface borrows the syntax of Python's <code>str.format</code>: <code>{}</code> instead of <code>%</code>, arguments selected by position or name, and a colon introducing the format specifier.</p>
+<p>The immediate benefit is that a format string reads like a template.</p>
+<p><code>{:.2f}</code> and <code>%0.2f</code> mean the same thing, but the former does not make the reader pair up arguments from left to right in their head.</p>
+<p>Under this syntax, {fmt} does several things that support one another:</p>
+<ul>
+<li>Parsing is a single unified layer. <code>parse_format_string</code> splits the format string into literals and replacement fields, then uses a handler interface to decide how to fetch arguments and parse specifiers. The same parser can serve compile-time checking, runtime formatting, and compile-time formatting.</li>
+<li>Before arguments enter the engine, they are mapped to one of a finite set of built-in categories or to a handle for a custom type. The runtime therefore does not need to know the original template parameter types; a boundary such as <code>vformat(&quot;{}&quot;, args)</code> sees only type-erased argument views.</li>
+<li>Each argument type is described by a <code>formatter&lt;T, Char&gt;</code> that specifies how to parse a specifier and how to output the value. Built-in types are specializations of this protocol, and user types can specialize it too. The protocol has just two main operations: <code>parse</code> and <code>format</code>.</li>
+<li>The output path allocates and dispatches as little as possible. <code>fmt::format</code> first writes the content into a contiguous buffer and then returns a <code>std::string</code>; <code>format_to</code> can write through an iterator or append to a container; <code>format_to_n</code> knows its capacity limit before writing anything.</li>
+<li>Format-string checking happens as early as possible. In C++20, a <code>consteval</code> constructor makes calls such as <code>fmt::format(&quot;{:d}&quot;, &quot;text&quot;)</code> fail at compile time. Paths that cannot check ahead can still throw <code>fmt::format_error</code> at runtime.</li>
+</ul>
+<p>One easily overlooked tradeoff is that {fmt} did not make compile-time formatting the only entry point.</p>
+<p>At runtime you can call <code>fmt::runtime(fmt)</code> to deliberately skip static checking, or call <code>fmt::vformat</code> to accept a <code>format_args</code> built elsewhere.</p>
+<p>This preserves capabilities needed by logging systems, translation systems, and dynamic plugins.</p>
+<p>A library that allowed only static format strings would have purer type safety, but it could not deal with the reality that format strings sometimes come from outside the program.</p>
+<h2 id="sec-1-7-heading"><span class="anchor-inline" id="sec-1-7"></span><span class="secnum">1.7</span>Source coordinates and version</h2>
+<p>This book uses {fmt} <strong>12.2.1</strong> as its baseline, corresponding to commit <code>208219daff58f2a7438f6931cc2ddc358acf33ef</code> from November 7, 2026.</p>
+<p>This version deserves to be stated precisely: 12.2.0 introduced the C API <code>fmt/fmt-c.h</code> and a standalone C++20 module target, and 12.2.1 fixed several parsing and buffer-boundary issues.</p>
+<p>Chapter 9 will break down the file layout of this version in detail.</p>
+<p>Source coordinates cited throughout the book are relative to the root of the official repository.</p>
+<p>The core files are <code>include/fmt/base.h</code>, <code>include/fmt/format.h</code>, and <code>include/fmt/format-inl.h</code>.</p>
+<p>In the 12.x releases of 2026, much of what used to be called the “core API” now lives in <code>base.h</code>.</p>
+<p>The official minimum language standard is still C++11 (<code>cxx_std_11</code> at <code>CMakeLists.txt:304-305</code>), but to explain templates, type erasure, and <code>consteval</code> clearly, this book assumes you have a C++20 compiler at hand.</p>
+<p>The experiments in the book use GCC 15.2 and <code>-std=c++20</code>.</p>
+<p>The official library's header-only mode compiles on its own without first building the entire project as a dynamic library.</p>
+<figure class="listing language-bash"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 1-4</span><span class="listing-caption">Prepare the experiment directory</span><span class="listing-file">terminal</span></figcaption><pre tabindex="0"><code>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/fmtlib/fmt.git</code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="nb">cd</span><span class="w"> </span>fmt
+git<span class="w"> </span>checkout<span class="w"> </span><span class="m">12</span>.2.1
+git<span class="w"> </span>rev-parse<span class="w"> </span>HEAD
+#<span class="w"> </span>208219daff58f2a7438f6931cc2ddc358acf33ef
+</code></pre></figure>
+<p>If your network cannot reach GitHub directly, use any trusted mirror, as long as the final commit has the same hash.</p>
+<p>The version number is written as <code>120201</code> at <code>include/fmt/base.h:24</code>, and the namespace version tag is <code>inline namespace v12</code> (<code>base.h:257-263</code>).</p>
+<p>When compiling the examples yourself, point <code>-I include</code> at the repository's <code>include</code> directory and add <code>-DFMT_HEADER_ONLY</code>; that removes the need to link the library separately.</p>
+<aside class="callout callout-note"><div class="callout-head"><span class="callout-kind">note<span class="callout-dot">·</span>Note</span><span class="callout-title">What this book does not do
+This book is not a page-by-page translation of <code>fmt.dev</code>, nor does it try to replace the official API documentation. It is concerned with “why writing it this way works”: which header a function lives in, which kinds of arguments it accepts, what happens at compile time, and what happens at runtime. For interface details, the official documentation and source comments for the baseline version are authoritative.</span></div><div class="callout-body"></div></aside>
+<h2 id="sec-1-u8-heading" class="unnumbered"><span class="anchor-inline" id="sec-1-u8"></span>Summary</h2>
+<p>The difficulty of a formatting function is not just turning a number into characters.</p>
+<p>It has to establish reliable connections among text, types, and output: the format string describes intent, argument storage preserves type information, and a writer combines value and intent into bytes.</p>
+<p><code>printf</code> leaves that connection at the edge of the type system, iostreams attach it to a stream object, and hand-written concatenation hands it to every caller.</p>
+<p>{fmt} chooses to divide these responsibilities anew and connect them with one unified protocol.</p>
+<h2 id="sec-1-u9-heading" class="unnumbered"><span class="anchor-inline" id="sec-1-u9"></span>Exercises</h2>
+<ol>
+<li>Compile a program that deliberately passes a <code>double</code> to <code>%d</code> with <code>-Wformat=2</code>. Then replace <code>printf</code>'s format string with a runtime <code>const char*</code> variable and observe whether the diagnostic is still there. Explain what this change shows.</li>
+<li>Write an iostream version of a program that prints an aligned three-row table: left-aligned names, right-aligned integers, and fixed two-decimal-place values. Count how many pieces of stream state you reset between the three output operations.</li>
+<li>Look at the following expression and state which argument each <code>{}</code> corresponds to: <code>fmt::format(&quot;{1} {0} {1}&quot;, &quot;a&quot;, &quot;b&quot;)</code>. Then check whether <code>{}</code> and <code>{0}</code> can be mixed in the same format string, and why.</li>
+<li>Suppose you are designing the interface of a logging system whose format strings come from a configuration file. How would you arrange the entry points between runtime checking and compile-time checking? Express your choice as three API constraints.</li>
+</ol>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "ch-01", "kind": "body", "start": 2};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

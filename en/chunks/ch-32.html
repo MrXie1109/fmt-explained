@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ch-32 · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter" data-chapter="ch-32" data-part="part-3"><span class="anchor" id="ch-32"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART III / CHAPTER 32</span></div><div class="chapter-number" aria-hidden="true">32</div><div class="chapter-heading"><div class="chapter-kicker">Chapter 32</div><h1 class="chapter-title"><span class="title-text">How Much Is Missing: Differences, Tests, and Next Steps</span></h1><p class="chapter-deck">Make an honest feature table against the real {fmt}, and close with differential tests, compile-fail tests, and benchmarks.</p></div><div class="objectives"><div class="objectives-label">Chapter objectives <span>OBJECTIVES</span></div><ul><li>List the substantive gaps between mini::fmt and {fmt} 12.2.1, not just the feature count</li><li>Set up the basic patterns for differential tests, compile-fail tests, and benchmarks</li><li>Lay out a route for further source reading, filling the gaps in mini, and contributing upstream</li></ul></div></header><div class="chapter-body"><p>Now you have a <code>mini::fmt</code> that works, passes its tests, and has every piece traceable in the book.</p>
+<p>It is of course not {fmt}. This chapter lays the gaps out on the table: which differences the teaching project deliberately accepts, which are limitations that are unacceptable in engineering, and which are simply not written yet.</p>
+<p>Then it gives concrete routes for reading more of the source, extending mini further, and contributing to upstream.</p>
+<h2 id="sec-32-1-heading"><span class="anchor-inline" id="sec-32-1"></span><span class="secnum">32.1</span>An honest difference table</h2>
+<p>The table below compares behavior that users can observe, not how many fewer lines the .cc files have. Many capabilities aren't binary yes/no: a subset that is supported but has different semantics is also marked in the table.</p>
+<table>
+<thead>
+<tr>
+<th>Capability</th>
+<th>mini::fmt (this edition)</th>
+<th>{fmt} 12.2.1</th>
+<th>Impact</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Brace format strings, automatic/numeric/named indexing</td>
+<td>supported</td>
+<td>supported</td>
+<td>core matches; mini's checking of dynamic names is coarser</td>
+</tr>
+<tr>
+<td>Integer/character/boolean/floating-point/string/pointer writers</td>
+<td>common subset supported</td>
+<td>complete</td>
+<td>mini lacks <code>L</code>, floating-point <code>#</code>, some pointer rules, and full Unicode width</td>
+</tr>
+<tr>
+<td>Width/alignment/precision/dynamic width</td>
+<td>supported</td>
+<td>supported</td>
+<td>mini computes precision and width with a simplified display width; no compile-time floating-point literals</td>
+</tr>
+<tr>
+<td>debug <code>?</code> and the float buffer</td>
+<td>partially supported</td>
+<td>complete</td>
+<td>mini ignores precision for string debug and char doesn't escape single quotes; the float buffer is 512 bytes, so high-precision fixed and extreme <code>long double</code> values report formatting failed</td>
+</tr>
+<tr>
+<td><code>formatter&lt;T&gt;</code> extension</td>
+<td>supported, slightly different protocol</td>
+<td>supported</td>
+<td>mini's <code>parse</code> consumes to the end; the context has no argument access</td>
+</tr>
+<tr>
+<td><code>format_as</code></td>
+<td>not supported</td>
+<td>supported</td>
+<td>migration requires a hand-written formatter or a conversion</td>
+</tr>
+<tr>
+<td>Compile-time format-string checking</td>
+<td>supported (<code>consteval</code>)</td>
+<td>supported (finer-grained)</td>
+<td>the whole string is skipped when there are dynamic names; error messages are coarser</td>
+</tr>
+<tr>
+<td>Runtime errors</td>
+<td><code>format_error</code> exceptions</td>
+<td>supports exceptions / disabled exceptions</td>
+<td>mini has no no-exceptions mode</td>
+</tr>
+<tr>
+<td>Dynamic argument store</td>
+<td>simplified version that owns all values</td>
+<td>owning/borrowing, reference_wrapper</td>
+<td>mini has no borrowing API that avoids dangling references</td>
+</tr>
+<tr>
+<td>Compile-time freezing</td>
+<td><code>_mcf</code> instruction table</td>
+<td><code>FMT_COMPILE</code> node tree</td>
+<td>mini can't inline <code>formatter&lt;T&gt;</code>; has a fallback</td>
+</tr>
+<tr>
+<td>Custom formatters in compile-time plans</td>
+<td>not supported, falls back</td>
+<td>supported</td>
+<td>the plan only covers built-in types</td>
+</tr>
+<tr>
+<td>ranges, tuple, chrono, color, printf, ostream</td>
+<td>not supported</td>
+<td>separate header extensions</td>
+<td>mini only handles built-in and custom single-value types</td>
+</tr>
+<tr>
+<td>Wide characters</td>
+<td>not supported</td>
+<td><code>xchar.h</code></td>
+<td>mini only handles <code>char</code></td>
+</tr>
+<tr>
+<td>locale</td>
+<td>not supported</td>
+<td><code>L</code>/locale objects</td>
+<td>not usable for localized interfaces</td>
+</tr>
+<tr>
+<td>Performance</td>
+<td>moderate; far from optimized</td>
+<td>carefully optimized</td>
+<td>see the measurements below</td>
+</tr>
+<tr>
+<td>Standard library/compiler support</td>
+<td>tested with GCC 15.2; C++20</td>
+<td>C++11 and later, multiple compilers</td>
+<td>mini depends on <code>consteval</code> and floating-point <code>to_chars</code></td>
+</tr>
+</tbody>
+</table>
+<p>The “mini's format-string protocol is slightly different” point in the table is the easiest pitfall during migration: {fmt}'s custom <code>formatter::parse</code> returns an iterator pointing at <code>}</code>, while mini hands it the specifier substring up to <code>}</code> and requires it to return <code>end()</code>; <code>format</code> returns an output iterator in {fmt} and <code>std::string&amp;</code> in mini.</p>
+<p>Copying a formatter written for {fmt} straight into mini produces a direct compile error (return type mismatch), but the subtler issue is lifetime: mini's <code>format_context</code> doesn't store the argument view, and it has no <code>advance_to</code>.</p>
+<h2 id="sec-32-2-heading"><span class="anchor-inline" id="sec-32-2"></span><span class="secnum">32.2</span>Test results and what they mean</h2>
+<p>The last local run when the book was completed (GCC 15.2, <code>-O2</code>, Windows x86-64):</p>
+<figure class="listing language-text"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 32-1</span><span class="listing-caption">mini&#x27;s final test output</span><span class="listing-file">code/mini-fmt/run_tests.sh</span></figcaption><pre tabindex="0"><code>checks=64 failures=0          # test_mini.cpp, independent of fmt</code></pre></div><pre class="listing-rest" tabindex="0"><code>checks=91 failures=0          # differential.cpp, compared against fmt 12.2.1
+compile-fail ok: bad_type
+compile-fail ok: mix
+compile-fail ok: oob
+compile-fail ok: spec
+compile-fail ok: static_name
+</code></pre></figure>
+<p>These 64 unit tests cover everyday success paths and seven kinds of runtime error: unmatched braces, missing arguments, type mismatch, negative width, invalid string precision, a null C-string pointer, and so on; the 91 differential tests cover integers, booleans, characters, floating point, strings, dynamic width/precision, escaping, named arguments, and static named arguments.</p>
+<p>Tests are not a complete proof: mini's Unicode width is only an estimate table, and the differential tests deliberately avoid code points where agreement with {fmt}'s finer rules is unlikely; <code>long double</code> has a branch in the implementation but no dedicated test case, and changes to the library's <code>std::to_chars</code> implementation affect floating-point results.</p>
+<p>Writing these limitations down is more valuable than the words “all pass”.</p>
+<p>Compile-fail tests have one easily overlooked trap: a nonzero exit doesn't necessarily mean the expected check fired.</p>
+<p>A case might fail because it includes a nonexistent header, has a syntax error, or hits some other static_assert, and the script would “pass” just the same.</p>
+<p>The book's <code>run_tests.sh</code> currently only checks the exit code; a more reliable version should also check that the log contains expected fragments such as <code>basic_format_string</code>, <code>report_error</code>, or <code>invalid format string</code>.</p>
+<p>That is an improvement left for the reader; see this chapter's exercises.</p>
+<h2 id="sec-32-3-heading"><span class="anchor-inline" id="sec-32-3"></span><span class="secnum">32.3</span>Performance: one slice on one machine</h2>
+<p>The numbers below come from <code>code/mini-fmt/tests/bench.cpp</code>: each call returns a new <code>std::string</code>, the loop runs one million times with argument <code>i &amp; 1023</code>, timing uses <code>std::chrono::steady_clock</code> under <code>-O2</code>, and each group does 10000 warm-up iterations first.</p>
+<p>It measures “formatting + string allocation” combined, not pure conversion.</p>
+<p>One run gives:</p>
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th style="text-align:right">Integer <code>{:&gt;8}</code> (ns/call)</th>
+<th style="text-align:right">double <code>{:.4f}</code> (ns/call)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>fmt runtime <code>fmt::format</code></td>
+<td style="text-align:right">57.95</td>
+<td style="text-align:right">86.00</td>
+</tr>
+<tr>
+<td>fmt compile-time <code>FMT_COMPILE</code></td>
+<td style="text-align:right">30.85</td>
+<td style="text-align:right">60.40</td>
+</tr>
+<tr>
+<td>mini runtime <code>mini::format</code></td>
+<td style="text-align:right">50.70</td>
+<td style="text-align:right">84.45</td>
+</tr>
+<tr>
+<td>mini compile-time plan <code>_mcf</code></td>
+<td style="text-align:right">38.49</td>
+<td style="text-align:right">68.47</td>
+</tr>
+</tbody>
+</table>
+<p>These numbers shouldn't be read as “mini is faster than fmt”: on the integer runtime path mini's time is slightly lower, possibly because fmt's format checking and more complete dispatch path are heavier than mini's simplified path for this simple case; on double, mini's slight edge may come from a different <code>to_chars</code> library implementation and different rounding/threshold paths.</p>
+<p>Together they show the same thing: <strong>compile-time freezing really does reduce runtime work</strong>, while writer dispatch after type erasure still accounts for most of the cost.</p>
+<p>{fmt}'s <code>FMT_COMPILE</code> being faster than mini's <code>_mcf</code> shows that inlining <code>formatter&lt;T&gt;</code> inside nodes pays more than storing only a shared plan.</p>
+<p>Change the optimization level, data distribution, compiler, standard library, return-value handling, or <code>std::string</code> capacity, and the numbers change.</p>
+<p>To evaluate a formatting library, you need to measure at least your own format strings, type combinations, input ranges, threads, and allocator configuration on the target platform.</p>
+<p>{fmt}'s README and changelog give its own benchmarks; the numbers in this book are here to show you relative relationships, not to declare a winner.</p>
+<h2 id="sec-32-4-heading"><span class="anchor-inline" id="sec-32-4"></span><span class="secnum">32.4</span>Seven directions to continue in</h2>
+<p>If this book makes you want to push mini one step further, here are seven directions, ordered by learning payoff and engineering effort:</p>
+<ol>
+<li><strong>Fill in Unicode tables for the writers</strong>. Replace the “non-ASCII = 2” in <code>display_width_of</code> and <code>append_display_width_limited</code> with a range table close to {fmt}'s, and add handling for combining characters and zero-width joiners. You'll immediately find that terminal width isn't purely a Unicode standard question; it also depends on which terminal you're targeting.</li>
+<li><strong>Implement a general range formatter</strong>. Chapter 30 already gives a starting point: you need nested parsing in <code>parse_context</code>, advancement and argument access in <code>format_context</code>, and per-element formatter state. It will also test your intuition for template instantiation blowup.</li>
+<li><strong>Upgrade the <code>_mcf</code> plan to node types</strong>. For each built-in writer make a <code>literal_node</code>, <code>field_node&lt;T&gt;</code>, <code>spec_field&lt;T&gt;</code>, chained together with <code>std::tuple</code>; compare compile time, binary size, and runtime. This is the exercise closest to {fmt}'s <code>compile.h</code>.</li>
+<li><strong>Implement a limited version of <code>format_as</code></strong>. Start with support only for returning <code>std::string</code>, then add a fast path for arithmetic returns; use ADL lookup and detect recursive cycles to avoid infinite instantiation when <code>format_as</code> returns itself.</li>
+<li><strong>Add <code>format_to_n</code> and arbitrary output iterators</strong>. Replace the writers' <code>std::string&amp;</code> with a templated <code>OutputIt</code> and reintroduce abstractions like {fmt}'s <code>appender</code>/<code>iterator_buffer</code>; this is the quickest way to understand Chapters 8, 10, and 15, and it will also significantly increase template instantiations.</li>
+<li><strong>Write a stricter checker</strong>. Dynamic named arguments currently disable checking of the whole string; as in the Chapter 28 exercises, you can change it to “skip only fields with unknown names” and record the unknown start/end ranges in <code>compile_checker</code>.</li>
+<li><strong>Contribute an implementation of a {fmt} feature to mini</strong>. Pick a {fmt} issue or feature and implement it in its code style (C++11 compatibility, <code>FMT_CONSTEXPR</code>, no-exceptions mode, tests, documentation), then submit. You'll appreciate why a seemingly simple formatting feature has to cover so many compilers and edge cases in {fmt}.</li>
+</ol>
+<h2 id="sec-32-5-heading"><span class="anchor-inline" id="sec-32-5"></span><span class="secnum">32.5</span>A route for rereading {fmt}</h2>
+<p>If you want to read mini side by side with the real {fmt}, here is a suggested order:</p>
+<figure class="diagram dg-reading-path">
+<figcaption><b>Reading order from mini back to fmt</b>　Start with the entry points and arguments, then move into the handler, writers, floating point, and compile-time nodes (all headers are under include/fmt/)</figcaption>
+<div class="dg-path-row"><span class="dg-file">base.h</span><span class="dg-chips"><span class="dg-chip">arg mapping</span><span class="dg-arrow">→</span><span class="dg-chip">value</span><span class="dg-arrow">→</span><span class="dg-chip">format_arg_store</span><span class="dg-arrow">→</span><span class="dg-chip">descriptor</span><span class="dg-arrow">→</span><span class="dg-chip">basic_format_args</span><span class="dg-arrow">→</span><span class="dg-chip">fstring</span></span></div>
+<div class="dg-path-row"><span class="dg-file">format-inl.h</span><span class="dg-chips"><span class="dg-chip">vformat_to</span><span class="dg-arrow">→</span><span class="dg-chip">fast path "{}"</span><span class="dg-arrow">→</span><span class="dg-chip">format_handler</span><span class="dg-arrow">→</span><span class="dg-chip">default_arg_formatter / arg_formatter</span></span></div>
+<div class="dg-path-row"><span class="dg-file">format.h</span><span class="dg-chips"><span class="dg-chip">parse_format_specs (in base.h)</span><span class="dg-arrow">→</span><span class="dg-chip">write_int</span><span class="dg-arrow">→</span><span class="dg-chip">write_padded</span><span class="dg-arrow">→</span><span class="dg-chip">write_float</span><span class="dg-arrow">→</span><span class="dg-chip">format</span></span></div>
+<div class="dg-path-row"><span class="dg-file">base.h</span><span class="dg-chips"><span class="dg-chip">format_string_checker</span><span class="dg-arrow">→</span><span class="dg-chip">compile_parse_context</span><span class="dg-arrow">→</span><span class="dg-chip">compile.h's nodes</span></span></div>
+<div class="dg-path-row"><span class="dg-file">format.h<br>format-inl.h</span><span class="dg-chips"><span class="dg-chip">format_float</span><span class="dg-arrow">→</span><span class="dg-chip">dragonbox</span><span class="dg-arrow">→</span><span class="dg-chip">write_float</span><span class="dg-arrow">→</span><span class="dg-chip">locale grouping</span></span></div>
+</figure>
+<p>At each spot, ask yourself: where is mini's counterpart?</p>
+<p>Why did mini simplify it differently? If {fmt}'s approach is right, what did mini's simplification sacrifice?</p>
+<p>The answers usually lie somewhere among type width, error diagnostics, allocation strategy, compiler compatibility, or locale data; writing them down concretely will make the knowledge stick better than reading through all the source.</p>
+<h2 id="sec-32-u6-heading" class="unnumbered"><span class="anchor-inline" id="sec-32-u6"></span>Summary</h2>
+<p>mini's gaps relative to {fmt} span writers, Unicode/locale, the extension protocol, the compile-time path, containers/the standard library, wide characters, error policy, and performance.</p>
+<p>The tests show that the core semantics agree in 64 standalone assertions and 91 differential comparisons against 12.2.1, and that five compile-fail cases reject the corresponding invalid format strings.</p>
+<p>Benchmarks show the compile-time plan is faster than runtime parsing but still slower than {fmt}'s node-based <code>FMT_COMPILE</code>, because mini doesn't inline the formatter into the plan.</p>
+<p>The directions for further practice, ordered by payoff, are Unicode width, ranges, node-based <code>_mcf</code>, <code>format_as</code>, arbitrary output, stricter checking, and upstream contributions.</p>
+<p>When you go back to {fmt}'s source, follow base → format-inl → format → compile → float, and treat mini as a guide map you can modify by hand.</p>
+<h2 id="sec-32-u7-heading" class="unnumbered"><span class="anchor-inline" id="sec-32-u7"></span>Exercises</h2>
+<ol>
+<li>To change the difference-table entry “mini skips checking the whole string when there are dynamic named arguments” to “validate field by field”, what kind of name set and deferred-error mechanism would you need to design? Write out the changes to <code>validate_format_core</code> and give a test that still catches a type error.</li>
+<li>Improve <code>run_tests.sh</code>: for each compile-fail case, check that the log contains some expected fragment, so unrelated compile errors don't cause false positives. Then write a minimal explanation for each failure reason.</li>
+<li>Change <code>bench.cpp</code> into a benchmark that reuses one <code>std::string</code> (<code>format_to</code>), and measure 10 million iterations of <code>{}</code>, <code>{:&gt;8}</code>, <code>{:.4f}</code>, and <code>{:#x}</code>. Comparing “with allocation” against “without allocation”, which conclusion still holds?</li>
+<li>Pick any group of test cases in one of {fmt}'s <code>test/*-test.cc</code> files that covers features mini also has, and port it to mini as a test. What is the first case you hit that {fmt} supports and mini doesn't? Which row of the difference table does it correspond to?</li>
+<li>If you could add only 200 more lines of implementation and 50 lines of tests to mini, would you add a range formatter, arbitrary output iterators, locale grouping, or <code>format_as</code>? Choose according to your goals for the “low-spec version”, and give your reasons and acceptance criteria.</li>
+</ol>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "ch-32", "kind": "body", "start": 351};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

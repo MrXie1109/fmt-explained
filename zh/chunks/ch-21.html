@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="zh-CN" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ch-21 · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter" data-chapter="ch-21" data-part="part-3"><span class="anchor" id="ch-21"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART III / CHAPTER 21</span></div><div class="chapter-number" aria-hidden="true">21</div><div class="chapter-heading"><div class="chapter-kicker">第 21 章</div><h1 class="chapter-title"><span class="title-text">规格、路线图与测试台</span></h1><p class="chapter-deck">先决定不做什么，再决定怎么做：mini::fmt 的功能边界、分层和对照测试。</p></div><div class="objectives"><div class="objectives-label">本章目标 <span>OBJECTIVES</span></div><ul><li>写出 mini::fmt 的需求矩阵和非目标，避免陷入功能泥潭</li><li>理解解析器、参数仓库、类型擦除、writer、编译期检查和 compiled format 的分层</li><li>搭好编译、单元测试和与官方 {fmt} 做差分测试的测试台</li></ul></div></header><div class="chapter-body"><p>读到这里，你已经看过真正的 {fmt} 怎样处理格式串、参数、类型和编译期路径。接下来要造的是一台小机器：它不追求替代 {fmt}，也不试图在功能和性能上追平，而是把前面那些设计中的主要齿轮按同样的顺序装一遍。装完以后，再回看 <code>base.h</code> 与 <code>format.h</code>，很多原本密集的模板会变成熟悉的结构。</p>
+<p>这本书把低配版叫作 <strong>mini::fmt</strong>。它的最终形态是一个约 1,700 行的 C++20 单头文件，路径是 <code>code/mini-fmt/include/mini/fmt.hpp</code>。不要被行数吓到：其中相当大的一部分是分支、错误消息与为了独立可读而多写的显式代码；真正的核心结构很短。下面先把它要做什么、不做什么和怎样验证写清楚，再开始写第一行。</p>
+<h2 id="sec-21-1-heading"><span class="anchor-inline" id="sec-21-1"></span><span class="secnum">21.1</span>功能边界</h2>
+<p>mini 的目标是让下面这些调用有确定的行为，并在错误时给出可测试的异常或编译错误：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 21-1</span><span class="listing-caption">mini::fmt 的日常调用形态</span><span class="listing-file">mini-demo.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;mini/fmt.hpp&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code>
+<span class="k">auto</span><span class="w"> </span><span class="n">s</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">mini</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"hello {}"</span><span class="p">,</span><span class="w"> </span><span class="s">"mini"</span><span class="p">);</span>
+<span class="k">auto</span><span class="w"> </span><span class="n">t</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">mini</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:+08d} {:#x} {:.2f}"</span><span class="p">,</span><span class="w"> </span><span class="mi">120</span><span class="p">,</span><span class="w"> </span><span class="mi">42</span><span class="p">,</span><span class="w"> </span><span class="mf">3.14159</span><span class="p">);</span>
+<span class="k">auto</span><span class="w"> </span><span class="n">u</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">mini</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{name:&gt;{width}}"</span><span class="p">,</span><span class="w"> </span><span class="n">mini</span><span class="o">::</span><span class="n">arg</span><span class="p">(</span><span class="s">"name"</span><span class="p">,</span><span class="w"> </span><span class="s">"mini"</span><span class="p">),</span>
+<span class="w">                      </span><span class="n">mini</span><span class="o">::</span><span class="n">arg</span><span class="p">(</span><span class="s">"width"</span><span class="p">,</span><span class="w"> </span><span class="mi">8</span><span class="p">));</span>
+
+<span class="k">using</span><span class="w"> </span><span class="k">namespace</span><span class="w"> </span><span class="nn">mini</span><span class="o">::</span><span class="nn">literals</span><span class="p">;</span>
+<span class="k">auto</span><span class="w"> </span><span class="n">v</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">mini</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{count:&gt;4}"</span><span class="p">,</span><span class="w"> </span><span class="s">"count"</span><span class="n">_a</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">7</span><span class="p">);</span>
+<span class="k">auto</span><span class="w"> </span><span class="n">w</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">mini</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:04d}"</span><span class="n">_mcf</span><span class="p">,</span><span class="w"> </span><span class="mi">42</span><span class="p">);</span><span class="w">       </span><span class="c1">// 编译期计划</span>
+
+<span class="n">mini</span><span class="o">::</span><span class="n">dynamic_format_arg_store</span><span class="w"> </span><span class="n">store</span><span class="p">;</span>
+<span class="n">store</span><span class="p">.</span><span class="n">push_back</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="p">(</span><span class="s">"kept"</span><span class="p">));</span>
+<span class="n">store</span><span class="p">.</span><span class="n">push_back</span><span class="p">(</span><span class="mi">42</span><span class="p">);</span>
+<span class="k">auto</span><span class="w"> </span><span class="n">x</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">mini</span><span class="o">::</span><span class="n">vformat</span><span class="p">(</span><span class="s">"{} {}"</span><span class="p">,</span><span class="w"> </span><span class="n">store</span><span class="p">);</span>
+</code></pre></figure>
+<p>与它相邻的是一张非目标清单。把不做什么写出来，和把做什么写出来同样重要；否则项目会从“教学用的小实现”膨胀成一份维护不善的重复劳动。</p>
+<table>
+<thead>
+<tr>
+<th>主题</th>
+<th>mini::fmt 的选择</th>
+<th>理由</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>核心格式化</td>
+<td>实现</td>
+<td>这是主线</td>
+</tr>
+<tr>
+<td>编译期格式串检查</td>
+<td>实现，C++20 <code>consteval</code></td>
+<td>体会 {fmt} 最重要的安全特性</td>
+</tr>
+<tr>
+<td>自定义 <code>formatter&lt;T&gt;</code></td>
+<td>实现 <code>parse</code> / <code>format</code></td>
+<td>能讲清扩展协议</td>
+</tr>
+<tr>
+<td>命名参数（静态与动态）</td>
+<td>实现</td>
+<td>理解参数模型与检查器的名字表</td>
+</tr>
+<tr>
+<td>动态参数仓库</td>
+<td>实现 <code>dynamic_format_arg_store</code></td>
+<td>理解所有权边界</td>
+</tr>
+<tr>
+<td>编译期固化格式串</td>
+<td>实现一个<strong>编译期计划</strong>，不是节点树</td>
+<td>可行地展示“解析提前”的想法</td>
+</tr>
+<tr>
+<td>locale、完整 Unicode 宽度</td>
+<td>不支持</td>
+<td>需要平台数据，偏离核心</td>
+</tr>
+<tr>
+<td>ranges、tuple、chrono、color、printf</td>
+<td>不实现</td>
+<td>在核心协议之上另成体系</td>
+</tr>
+<tr>
+<td><code>format_as</code>、宽字符、<code>printf</code> 风格 <code>%</code></td>
+<td>不实现</td>
+<td>留作扩展练习</td>
+</tr>
+<tr>
+<td>禁用异常、分配器、C 接口、共享库 ABI</td>
+<td>不实现</td>
+<td>工程集成问题，不影响原理</td>
+</tr>
+<tr>
+<td>性能追平 {fmt}</td>
+<td>不追求</td>
+<td>目标是结构对照，不是替代品</td>
+</tr>
+</tbody>
+</table>
+<p>这张表会出现在最终的 README 与第 32 章，避免读者把 mini 的能力误当成 {fmt} 的能力。比如 <code>mini::format(&quot;{:L}&quot;, 1234567)</code> 不会得到分组，而是报“locale is not supported”；<code>mini</code> 也没有为 <code>std::vector</code> 或 <code>std::chrono::seconds</code> 提供 formatter。这些都是明确的边界。</p>
+<h2 id="sec-21-2-heading"><span class="anchor-inline" id="sec-21-2"></span><span class="secnum">21.2</span>分层的决定</h2>
+<p>mini 基本沿用 {fmt} 的分层，只做了几处适合小实现的简化：</p>
+<ol>
+<li><strong>公开类型层</strong>：<code>format_string&lt;Args...&gt;</code>、<code>runtime_format_string</code>、<code>format_error</code>、<code>format_context</code>、<code>parse_context</code>、<code>formatter&lt;T&gt;</code>。入口是 <code>format</code>、<code>format_to</code> 与 <code>vformat</code>。</li>
+<li><strong>编译期检查层</strong>：<code>basic_format_string</code> 的 <code>consteval</code> 构造函数与 <code>compile_checker</code>。它和运行期共用 <code>parse_specs</code> 的模板，但参数信息的来源不同。</li>
+<li><strong>解析层</strong>：<code>parse_arg_id</code>、<code>parse_specs</code> 与 <code>format_specs</code>。不建 AST，一边扫描一边调用处理器或记录计划。</li>
+<li><strong>参数存储层</strong>：<code>arg_kind</code>、<code>arg_view</code>、<code>arg_store&lt;Args...&gt;</code>、<code>args_view</code>。运行时已不知道原始类型，只有值、类别与函数指针。</li>
+<li><strong>writer 层</strong>：<code>format_integer</code>、<code>format_floating</code>、<code>format_string_value</code> 等；输入是 <code>arg_view</code> 与 <code>format_specs</code>，输出是 <code>std::string&amp;</code>。</li>
+<li><strong>运行时处理器</strong>：<code>runtime_provider</code>、<code>vformat_to</code>。它按格式串逐个字段地解析、取参、格式化。</li>
+<li><strong>所有权层</strong>：<code>dynamic_format_arg_store</code>。给一个副本比给一个悬垂的视图更可靠。</li>
+<li><strong>编译期计划</strong>：<code>compiled_format&lt;fixed_string&gt;</code>、<code>build_plan</code>、<code>vformat_compiled_to</code>。它把解析结果变成 <code>constexpr</code> 指令表，运行期只重放。</li>
+</ol>
+<p>相比 {fmt}，最明显的两个简化是：</p>
+<ul>
+<li><strong>输出到 <code>std::string</code>，不输出到任意迭代器</strong>。{fmt} 的 writer 面向 <code>OutputIt</code> 与 <code>buffer</code>；mini 直接追加到字符串。这样省掉了 <code>appender</code>、<code>reserve_iterator</code>、缓冲区增长策略与 <code>format_to_n</code> 的实现；代价是失去了一部分性能控制和自定义输出端。</li>
+<li><strong>只做一种字符类型 <code>char</code></strong>。<code>Char</code> 参数在 mini 的 <code>formatter</code> 模板里仍保留，但内部逻辑只处理窄字符。{fmt} 的编码单元分支、宽字符转换与 UTF-16 代理处理全部省略。</li>
+</ul>
+<p>这两点让代码短了很多，也让“格式规则怎样变成字节”这件事显得更清楚。等你看懂了 mini 的 writer，再读 {fmt} 的 <code>write_padded</code> 与 <code>iterator_buffer</code>，只是把字符串替换成模板化的输出端。</p>
+<h2 id="sec-21-3-heading"><span class="anchor-inline" id="sec-21-3"></span><span class="secnum">21.3</span>目录与工具链</h2>
+<p>第三部分的代码在仓库中的位置：</p>
+<table>
+<thead>
+<tr>
+<th>路径</th>
+<th>内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>include/mini/fmt.hpp</code></td>
+<td>唯一的头文件</td>
+</tr>
+<tr>
+<td><code>tests/test_mini.cpp</code></td>
+<td>单元测试，不依赖 fmt</td>
+</tr>
+<tr>
+<td><code>tests/differential.cpp</code></td>
+<td>与 {fmt} 12.2.1 的对照测试</td>
+</tr>
+<tr>
+<td><code>tests/compile_fail/*.cpp</code></td>
+<td>必须编译失败的格式串检查</td>
+</tr>
+<tr>
+<td><code>tests/bench.cpp</code></td>
+<td>一个小型性能对照</td>
+</tr>
+<tr>
+<td><code>run_tests.sh</code></td>
+<td>编译、运行与 compile-fail 检查</td>
+</tr>
+<tr>
+<td><code>README.md</code></td>
+<td>功能与边界清单</td>
+</tr>
+</tbody>
+</table>
+<p>本机实验环境是 Windows 上的 GCC 15.2（MinGW-w64），命令都从本书项目根目录执行：</p>
+<figure class="listing language-bash"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 21-2</span><span class="listing-caption">运行 mini 的完整测试</span><span class="listing-file">terminal</span></figcaption><pre tabindex="0"><code><span class="nv">CXX</span><span class="o">=</span>g++<span class="w"> </span>bash<span class="w"> </span>code/mini-fmt/run_tests.sh</code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="c1"># checks=64 failures=0</span>
+<span class="c1"># checks=91 failures=0</span>
+<span class="c1"># compile-fail ok: bad_type</span>
+#<span class="w"> </span>...
+</code></pre></figure>
+<p><code>g++</code> 在普通环境里通常指系统编译器；本书机器上它在 MinGW 的 <code>bin</code> 目录。任何支持 C++20 <code>consteval</code>、类 NTTP 与 <code>std::to_chars</code> 浮点重载的编译器都应当可以构建；如果 <code>std::to_chars</code> 的浮点版本缺失，第 26 章会解释那一条会失败。</p>
+<h2 id="sec-21-4-heading"><span class="anchor-inline" id="sec-21-4"></span><span class="secnum">21.4</span>先定测试，再写实现</h2>
+<p>测试不是等库写完以后补上的装饰。mini 的第一步就是确定断言的形式：无依赖的 <code>expect_eq</code>、<code>expect_true</code> 与 <code>expect_error</code>；每个错误用例都要检查异常类型或消息片段，而不只检查“是否抛了”。编译期检查的测试采用 compile-fail 形式：每个 <code>.cpp</code> 文件在 <code>run_tests.sh</code> 里单独调用编译器，<strong>必须编译失败</strong>，否则测试脚本退出非零。</p>
+<p>对照测试把同一个格式串与实参同时交给 <code>mini::format</code> 与 <code>fmt::format</code>。它比手写期望值更省事，也更能发现边界：字符串的 Unicode 精度、负零、非有限浮点数、零填充、十六进制浮点等，手算容易错，对照真实库的结果更可靠。对照测试不覆盖 mini 不支持的特性，例如 <code>L</code> 与浮点 <code>#</code>；这些用单独的编译失败或异常测试确认“明确地拒绝”，而不是默默输出错误结果。</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 21-3</span><span class="listing-caption">对照与独立测试的分工</span><span class="listing-file">tests/README（原文见 run_tests.sh）</span></figcaption><pre tabindex="0"><code><span class="n">test_mini</span><span class="p">.</span><span class="n">cpp</span><span class="w">    </span><span class="n">固定期望</span><span class="err">：</span><span class="mi">64</span><span class="w"> </span><span class="n">项</span><span class="err">，</span><span class="n">离线可运行</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="n">differential</span><span class="p">.</span><span class="n">cpp</span><span class="w"> </span><span class="n">与</span><span class="w"> </span><span class="n">fmt</span><span class="w"> </span><span class="n">对照</span><span class="err">：</span><span class="mi">91</span><span class="w"> </span><span class="n">项</span><span class="err">，</span><span class="n">需要</span><span class="w"> </span><span class="n">fmt</span><span class="w"> </span><span class="n">头文件</span>
+<span class="n">compile_fail</span><span class="o">/</span><span class="w">     </span><span class="n">必须失败的编译</span><span class="err">：</span><span class="mi">5</span><span class="w"> </span><span class="n">项</span>
+<span class="n">bench</span><span class="p">.</span><span class="n">cpp</span><span class="w">         </span><span class="n">单机性能观察</span><span class="err">，</span><span class="n">不作为</span><span class="w"> </span><span class="n">CI</span><span class="w"> </span><span class="n">断言</span>
+</code></pre></figure>
+<p>后面的每一章结束，都对应至少一组断言：解析器的成功与错误、参数存储的所有权、数字 writer 的逐项输出、编译期检查的正反例。你不需要按章节顺序把文件改写成不同版本；更可行的方法是先读这一章的代码位置，再在完整头文件里追着调用链看。如果你要从零手敲，建议按 <code>format_specs</code> → <code>parse_specs</code> → <code>arg_view</code> → <code>format_integer</code> → <code>vformat_to</code> 的顺序写，先让 <code>mini::format(&quot;{}&quot;, 42)</code> 工作，再加说明符、命名参数、检查器与计划。</p>
+<aside class="callout callout-try"><div class="callout-head"><span class="callout-kind">try<span class="callout-dot">·</span>动手</span><span class="callout-title">先写三个断言
+在打开 <code>mini/fmt.hpp</code> 之前，写下你希望 <code>mini::format(&quot;{:&gt;5}&quot;, &quot;ab&quot;)</code>、<code>mini::format(&quot;{}&quot;, 3.14159)</code> 与 <code>mini::format(&quot;{}&quot;, 'A')</code> 分别返回什么。再写下 <code>mini::format(&quot;{:d}&quot;, &quot;ab&quot;)</code> 在编译期失败时你希望看到哪类错误。它们会成为你判断“实现是否真的按预期工作”的试金石。</span></div><div class="callout-body"></div></aside>
+<h2 id="sec-21-u5-heading" class="unnumbered"><span class="anchor-inline" id="sec-21-u5"></span>本章小结</h2>
+<p>mini::fmt 是一个 C++20 单头文件格式化库，实现了核心的格式串解析、类型擦除参数、基础 writer、<code>consteval</code> 检查、命名参数、动态存储与编译期计划；不支持 locale、range、chrono、宽字符、异常禁用与性能追平。它分为八层：公开类型、编译期检查、解析、参数存储、writer、运行时处理器、所有权仓库与编译期计划。工程上使用独立单元测试、与 {fmt} 12.2.1 的差分测试以及必须编译失败的 compile-fail 用例。接下来从最小的可运行骨架开始。</p>
+<h2 id="sec-21-u6-heading" class="unnumbered"><span class="anchor-inline" id="sec-21-u6"></span>思考与练习</h2>
+<ol>
+<li>假如把 <code>format_to</code> 的输出端改为模板参数 <code>OutputIt</code>，哪些函数要跟着模板化？哪些地方会出现“同一个逻辑输出因迭代器不同而产生大量实例”的问题？列出至少三处。</li>
+<li>在本章的功能表里，选一个“不实现”的特性，估算把它加入 mini 需要改动的函数与新增测试数。哪个特性的成本最高？为什么？</li>
+<li>为什么对照测试不适合覆盖“编译失败”的用例？描述一种在 CI 中同时检查期望错误文本与退出码的方式。</li>
+<li>{fmt} 的 <code>compare</code> 在运行时用 <code>memcmp</code>、在常量求值中改成逐字符比较；mini 的解析器没有这层优化。哪些 STL 函数在常量求值中不可用，会迫使库作者写两套实现？各举一例。</li>
+</ol>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "ch-21", "kind": "body", "start": 184};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

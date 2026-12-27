@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ch-02 · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter" data-chapter="ch-02" data-part="part-1"><span class="anchor" id="ch-02"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART I / CHAPTER 02</span></div><div class="chapter-number" aria-hidden="true">02</div><div class="chapter-heading"><div class="chapter-kicker">Chapter 2</div><h1 class="chapter-title"><span class="title-text">Types, Values, and Forwarding</span></h1><p class="chapter-deck">What an argument goes through before it reaches a formatting function: from expression type to the reference held by make_format_args.</p></div><div class="objectives"><div class="objectives-label">Chapter objectives <span>OBJECTIVES</span></div><ul><li>Tell value categories, cv-qualifiers, and reference collapsing apart, and deduce forwarding references correctly</li><li>Understand what std::forward, decltype, and std::declval each solve</li><li>Explain why {fmt} makes make_format_args take T&amp;, and the lifetime traps around temporaries and string_view</li></ul></div></header><div class="chapter-body"><p>Where does the type of <code>x</code> go in <code>fmt::format(&quot;{}&quot;, x)</code>?</p>
+<p>For many callers, this question is unimportant: a string appears, the program runs, and the result is correct, so that is enough.</p>
+<p>But when you start writing your own <code>formatter</code>, or pass <code>fmt::format_args</code> to another function, the answer becomes concrete: is the type's cv-qualification preserved?</p>
+<p>Is the argument copied or referenced? When do the characters of a temporary <code>std::string</code> become invalid?</p>
+<p>The answers are written in C++'s deduction rules and in the seemingly ordinary signature <code>make_format_args(T&amp;...)</code>.</p>
+<p>This chapter does not set out to retell an introductory C++ textbook. We will just sharpen a few tools needed later: value categories, reference collapsing, forwarding references, <code>std::forward</code>, and <code>decltype</code>. Then we will put them back to work at {fmt}'s argument entry point.</p>
+<h2 id="sec-2-1-heading"><span class="anchor-inline" id="sec-2-1"></span><span class="secnum">2.1</span>Expressions have types and value categories</h2>
+<p>Every C++ expression has both a type and a value category.</p>
+<p>The type answers “what is it,” while the value category answers “how can the object it refers to be used.” A named variable <code>x</code> is an lvalue, <code>x + 1</code> is a prvalue, and <code>std::move(x)</code> is an xvalue.</p>
+<p>Lvalues and xvalues are collectively called glvalues, while xvalues and prvalues are collectively called rvalues.</p>
+<p>The distinction beginners mix up most is between “rvalue reference” and “rvalue.” Once a function parameter has a name, it is an lvalue when used as an expression:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 2-1</span><span class="listing-caption">A named rvalue reference is still an lvalue</span><span class="listing-file">named-rvalue.cpp</span></figcaption><pre tabindex="0"><code><span class="kt">void</span><span class="w"> </span><span class="nf">take</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="n">s</span><span class="p">)</span><span class="w"> </span><span class="p">{</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">  </span><span class="c1">// s is an lvalue expression here; it cannot be passed directly to a function that only accepts rvalues</span>
+<span class="w">  </span><span class="c1">// consume(std::move(s));   // move semantics must be restored explicitly</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p><code>std::move</code> itself moves nothing. It returns an xvalue bound to the original object, which makes overload resolution prefer a move constructor or move assignment operator.</p>
+<p>Whether anything is actually moved, and what state the object is left in, is decided by the selected function.</p>
+<p>Once you understand this, you will not treat <code>std::move</code> as some kind of runtime operation.</p>
+<p>The <code>const</code> and <code>volatile</code> qualifications on a type, and the type's value category, are two separate pieces of information.</p>
+<p><code>const int&amp;</code> is an lvalue reference bound to const int; <code>int&amp;&amp;</code> is an rvalue reference bound to int.</p>
+<p>During template deduction, top-level const is stripped and references are often “seen through.” The exact form that survives depends on how the parameter is declared.</p>
+<h2 id="sec-2-2-heading"><span class="anchor-inline" id="sec-2-2"></span><span class="secnum">2.2</span>Reference collapsing and forwarding references</h2>
+<p>You cannot form a reference to a reference directly. When template argument substitution produces combinations such as <code>T&amp;</code> and <code>T&amp;&amp;</code>, the language collapses them according to the following table:</p>
+<table>
+<thead>
+<tr>
+<th>Original combination</th>
+<th>Collapsed result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>T&amp; &amp;</code></td>
+<td><code>T&amp;</code></td>
+</tr>
+<tr>
+<td><code>T&amp; &amp;&amp;</code></td>
+<td><code>T&amp;</code></td>
+</tr>
+<tr>
+<td><code>T&amp;&amp; &amp;</code></td>
+<td><code>T&amp;</code></td>
+</tr>
+<tr>
+<td><code>T&amp;&amp; &amp;&amp;</code></td>
+<td><code>T&amp;&amp;</code></td>
+</tr>
+</tbody>
+</table>
+<p>The rule can be stated in one sentence: if an lvalue reference appears anywhere in the combination, the result is an lvalue reference; otherwise, it is an rvalue reference. This gives rise to a pattern particular to templates:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 2-2</span><span class="listing-caption">Universal references and forwarding</span><span class="listing-file">forwarding.cpp</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">T</span><span class="o">&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="kt">void</span><span class="w"> </span><span class="n">relay</span><span class="p">(</span><span class="n">T</span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="n">value</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">target</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">forward</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;</span><span class="p">(</span><span class="n">value</span><span class="p">));</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>Here, <code>T&amp;&amp;</code> is not an “rvalue reference parameter” but a forwarding reference (old books call it a universal reference).</p>
+<p>It can accept both lvalues and rvalues only when <code>T</code> is a deduced parameter of the current function template and the parameter has exactly the form <code>T&amp;&amp;</code>.</p>
+<p>When an lvalue <code>x</code> is passed, <code>T</code> is deduced as <code>X&amp;</code> and the parameter type collapses to <code>X&amp;</code>; when an rvalue <code>X{}</code> is passed, <code>T</code> is deduced as <code>X</code> and the parameter type is <code>X&amp;&amp;</code>.</p>
+<p><code>std::forward&lt;T&gt;(value)</code> restores move semantics according to whether <code>T</code> contains a reference. That is the difference between it and <code>std::move</code>: <code>move</code> always produces an xvalue, whereas <code>forward</code> does so only when the deduced type shows that the original argument was an rvalue.</p>
+<p>These rules have a limitation: once <code>T&amp;&amp;</code> appears where no deduction takes place, it is just an rvalue reference.</p>
+<p>For example, in a class template's member function <code>void push(T&amp;&amp;)</code>, <code>T</code> is a class template parameter, not a parameter deduced for that function, so the parameter cannot accept an lvalue.</p>
+<p>Distinguishing a “deduced parameter” from an “existing template parameter” is more useful than memorizing the shape <code>T&amp;&amp;</code>.</p>
+<h2 id="sec-2-3-heading"><span class="anchor-inline" id="sec-2-3"></span><span class="secnum">2.3</span>What deduction strips away</h2>
+<p>When a function template takes its parameter by value as <code>void f(T x)</code>, arrays decay to pointers, functions decay to function pointers, and top-level const is ignored; this is the familiar decay.</p>
+<p>When the parameter is taken by reference as <code>void f(T&amp; x)</code>, an array keeps its array type and cv-qualification goes into <code>T</code>.</p>
+<p><code>std::declval&lt;T&gt;()</code> appears only in unevaluated contexts such as <code>decltype</code> and <code>sizeof</code>, to express “suppose there were an expression of type <code>T</code>.” It has no function body and does not require constructing a <code>T</code>.</p>
+<p>{fmt} defines a few simplified names in <code>base.h</code>: <code>remove_reference_t</code>, <code>remove_const_t</code>, <code>remove_cvref_t</code>, and <code>decay_t</code>.</p>
+<p>They look like a way to save a few characters, but they actually determine whether a type gets mapped to a string view, whether it is treated as a user type with a <code>formatter</code>, and whether an argument forwarded to a custom type should be passed in const or non-const form.</p>
+<p><code>remove_cvref_t&lt;T&gt;</code> strips references and top-level cv-qualification together.</p>
+<p>For example, <code>const std::string&amp;</code> becomes <code>std::string</code>, and <code>std::vector&lt;int&gt;&amp;&amp;</code> becomes <code>std::vector&lt;int&gt;</code>.</p>
+<p>The result is often used to look up <code>formatter&lt;T&gt;</code>: formatting a <code>const std::string&amp;</code> and formatting a <code>std::string</code> should hit the same <code>formatter</code>.</p>
+<h2 id="sec-2-4-heading"><span class="anchor-inline" id="sec-2-4"></span><span class="secnum">2.4</span>Leaving the first parameter outside deduction</h2>
+<p>Now look at the public shape of <code>fmt::format</code>. Its signature is around <code>include/fmt/format.h:4369-4374</code>:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 2-3</span><span class="listing-caption">The two-part parameter list of fmt::format</span><span class="listing-file">fmt/format.h</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="n">FMT_NODISCARD</span><span class="w"> </span><span class="n">FMT_INLINE</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">format</span><span class="p">(</span><span class="n">format_string</span><span class="o">&lt;</span><span class="n">T</span><span class="p">...</span><span class="o">&gt;</span><span class="w"> </span><span class="n">fmt</span><span class="p">,</span><span class="w"> </span><span class="n">T</span><span class="o">&amp;&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">args</span><span class="p">)</span>
+<span class="w">    </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">vformat</span><span class="p">(</span><span class="n">fmt</span><span class="p">.</span><span class="n">str</span><span class="p">,</span><span class="w"> </span><span class="n">vargs</span><span class="o">&lt;</span><span class="n">T</span><span class="p">...</span><span class="o">&gt;</span><span class="p">{{</span><span class="n">args</span><span class="p">...}});</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>The parameter pack appears in two places at once.</p>
+<p>The type of the first parameter, <code>fmt::format_string&lt;T...&gt;</code>, is deduced from the arguments that follow: the template parameters <code>T...</code> first fix the types of <code>args</code>, and the compiler then checks whether the literal can be converted to this specialization of <code>format_string</code>.</p>
+<p>This step effectively embeds “which argument types can be formatted” into the function's parameter type, letting the <code>consteval</code> constructor check the format string.</p>
+<p><code>T&amp;&amp;... args</code> is a forwarding reference pack. Yet the function body contains no <code>std::forward&lt;T&gt;(args)...</code>; instead, it puts <code>args...</code> into <code>vargs&lt;T...&gt;{{args...}}</code> as lvalues. The reason is that the signature of <code>make_format_args</code> accepts only lvalue references (<code>base.h:2762</code>):</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 2-4</span><span class="listing-caption">make_format_args stores views instead of taking ownership</span><span class="listing-file">fmt/base.h</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">Context</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">context</span><span class="p">,</span><span class="w"> </span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">T</span><span class="p">,</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">          </span><span class="kt">int</span><span class="w"> </span><span class="n">NUM_ARGS</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kt">int</span><span class="p">(</span><span class="k">sizeof</span><span class="p">...(</span><span class="n">T</span><span class="p">)),</span>
+<span class="w">          </span><span class="kt">int</span><span class="w"> </span><span class="n">NUM_NAMED_ARGS</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">detail</span><span class="o">::</span><span class="n">count_named_args</span><span class="o">&lt;</span><span class="n">T</span><span class="p">...</span><span class="o">&gt;</span><span class="p">(),</span>
+<span class="w">          </span><span class="n">ullong</span><span class="w"> </span><span class="n">DESC</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">detail</span><span class="o">::</span><span class="n">make_descriptor</span><span class="o">&lt;</span><span class="n">Context</span><span class="p">,</span><span class="w"> </span><span class="n">T</span><span class="p">...</span><span class="o">&gt;</span><span class="p">()</span><span class="o">&gt;</span>
+<span class="k">constexpr</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">make_format_args</span><span class="p">(</span><span class="n">T</span><span class="o">&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">args</span><span class="p">)</span>
+<span class="w">    </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">detail</span><span class="o">::</span><span class="n">format_arg_store</span><span class="o">&lt;</span><span class="n">Context</span><span class="p">,</span><span class="w"> </span><span class="n">NUM_ARGS</span><span class="p">,</span><span class="w"> </span><span class="n">NUM_NAMED_ARGS</span><span class="p">,</span><span class="w"> </span><span class="n">DESC</span><span class="o">&gt;</span><span class="p">;</span>
+</code></pre></figure>
+<p><code>T&amp;...</code> cannot bind to rvalues, so writing <code>fmt::make_format_args(std::string(&quot;hi&quot;))</code> directly fails.</p>
+<p><code>fmt::format</code> can accept temporary objects because, once execution enters the function body, <code>args</code> itself is an lvalue and the temporary's lifetime extends to the end of that full expression.</p>
+<p>Arguments are stored inside the function as references or string views, and formatting finishes within the same full expression, so those views remain valid.</p>
+<h2 id="sec-2-5-heading"><span class="anchor-inline" id="sec-2-5"></span><span class="secnum">2.5</span>Built-in values are copied; strings and custom objects are referenced</h2>
+<p>When <code>fmt::format</code> calls <code>vformat</code>, the parameter pack has already been packed into a <code>format_arg_store</code>. This storage does not uniformly “copy all the arguments.” <code>detail::value&lt;Context&gt;</code> (<code>base.h:2127-2176</code>) is a union:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 2-5</span><span class="listing-caption">A union holding the common scalar types</span><span class="listing-file">fmt/base.h</span></figcaption><pre tabindex="0"><code><span class="k">union</span><span class="w"> </span><span class="p">{</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">  </span><span class="n">monostate</span><span class="w"> </span><span class="n">no_value</span><span class="p">;</span>
+<span class="w">  </span><span class="kt">int</span><span class="w"> </span><span class="n">int_value</span><span class="p">;</span>
+<span class="w">  </span><span class="kt">unsigned</span><span class="w"> </span><span class="n">uint_value</span><span class="p">;</span>
+<span class="w">  </span><span class="kt">long</span><span class="w"> </span><span class="kt">long</span><span class="w"> </span><span class="n">long_long_value</span><span class="p">;</span>
+<span class="w">  </span><span class="n">ullong</span><span class="w"> </span><span class="n">ulong_long_value</span><span class="p">;</span>
+<span class="w">  </span><span class="kt">bool</span><span class="w"> </span><span class="n">bool_value</span><span class="p">;</span>
+<span class="w">  </span><span class="n">char_type</span><span class="w"> </span><span class="n">char_value</span><span class="p">;</span>
+<span class="w">  </span><span class="kt">float</span><span class="w"> </span><span class="n">float_value</span><span class="p">;</span>
+<span class="w">  </span><span class="kt">double</span><span class="w"> </span><span class="n">double_value</span><span class="p">;</span>
+<span class="w">  </span><span class="kt">long</span><span class="w"> </span><span class="kt">double</span><span class="w"> </span><span class="n">long_double_value</span><span class="p">;</span>
+<span class="w">  </span><span class="k">const</span><span class="w"> </span><span class="kt">void</span><span class="o">*</span><span class="w"> </span><span class="n">pointer</span><span class="p">;</span>
+<span class="w">  </span><span class="n">string_value</span><span class="o">&lt;</span><span class="n">char_type</span><span class="o">&gt;</span><span class="w"> </span><span class="n">string</span><span class="p">;</span>
+<span class="w">  </span><span class="n">custom_value</span><span class="o">&lt;</span><span class="n">Context</span><span class="o">&gt;</span><span class="w"> </span><span class="n">custom</span><span class="p">;</span>
+<span class="w">  </span><span class="n">named_arg_value</span><span class="o">&lt;</span><span class="n">char_type</span><span class="o">&gt;</span><span class="w"> </span><span class="n">named_args</span><span class="p">;</span>
+<span class="p">};</span>
+</code></pre></figure>
+<p>Integer values, floating-point values, pointers, <code>bool</code> values, and character values go straight into the union.</p>
+<p><code>std::string</code>, <code>std::string_view</code>, and string literals are mapped by <code>type_mapper</code> to <code>basic_string_view</code>, and the union stores only a pointer to the characters and a length (<code>base.h:2163-2170</code>).</p>
+<p>Custom types go through <code>custom_value</code>, which stores a <code>void*</code> to the original object and a formatting function pointer.</p>
+<p>The <code>std::string</code> object itself is not copied into the union.</p>
+<p>This explains why {fmt}'s <code>format_args</code> is a view, not a self-contained owning container.</p>
+<p>In the storage returned by <code>make_format_args</code>, strings and custom objects still depend on the original objects staying alive; <code>format_args</code> merely hands that view to <code>vformat</code>.</p>
+<p>The official documentation therefore specifically warns that <code>fmt::format_args</code> is suitable as a parameter to type-erased functions, but not for long-term storage as a return value (<code>base.h:2528-2536</code>).</p>
+<p>If you really need to keep arguments for later, use <code>fmt::dynamic_format_arg_store</code>, which copies strings and custom types on demand; Chapter 12 will examine its implementation.</p>
+<p>The following code is lifetime-safe:</p>
+<figure class="listing language-cpp"><figcaption class="listing-head"><span class="listing-label">Listing 2-6</span><span class="listing-caption">Temporary arguments are valid for the whole call</span><span class="listing-file">temporary-ok.cpp</span></figcaption><pre tabindex="0"><code><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="n">s</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{} / {}"</span><span class="p">,</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="p">(</span><span class="s">"left"</span><span class="p">),</span><span class="w"> </span><span class="mi">42</span><span class="p">);</span>
+</code></pre></figure>
+<p>The <code>format_args</code> returned by the following function, in contrast, dangles, because <code>local</code> has already been destroyed when the function returns:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 2-7</span><span class="listing-caption">Danger: a view escaping its scope</span><span class="listing-file">dangling.cpp</span></figcaption><pre tabindex="0"><code><span class="n">fmt</span><span class="o">::</span><span class="n">format_args</span><span class="w"> </span><span class="nf">make_bad_args</span><span class="p">()</span><span class="w"> </span><span class="p">{</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">  </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="n">local</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"not for long"</span><span class="p">;</span>
+<span class="w">  </span><span class="k">auto</span><span class="w"> </span><span class="n">store</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">make_format_args</span><span class="p">(</span><span class="n">local</span><span class="p">);</span><span class="w"> </span><span class="c1">// points to local's character buffer</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">store</span><span class="p">;</span><span class="w">                              </span><span class="c1">// do not do this</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>For a <code>const char*</code>, a character literal has static storage duration and the pointer itself does not dangle.</p>
+<p>But a <code>const char*</code> pointing to a local array, like a <code>std::string</code>, is only a pointer: it does not extend the lifetime of the object being pointed to.</p>
+<p><code>fmt::string_view</code> does not own its characters either.</p>
+<p>The insidious part of such bugs is that the program often “looks normal” until a buffer is reused after some call and the output turns into garbage.</p>
+<h2 id="sec-2-6-heading"><span class="anchor-inline" id="sec-2-6"></span><span class="secnum">2.6</span>The object's const and the formatter's const</h2>
+<p>When {fmt} defines <code>formatter&lt;T, Char&gt;</code>, its requirement on <code>format</code> is explicit: it must be a <code>const</code> member.</p>
+<p>The source comment says this is for compatibility with <code>std::format</code> and to support compile-time formatting (<code>base.h:2258-2261</code>).</p>
+<p>A typical <code>formatter</code> stores the parsed <code>format_specs</code> inside itself, and <code>format</code> only reads them, so making it <code>const</code> is natural.</p>
+<p>This does not mean the underlying type has to be passed as const.</p>
+<p>When <code>value</code> stores a custom argument, it calls <code>has_formatter&lt;const T, char_type&gt;()</code>; if only the non-const <code>format(T&amp;, ...)</code> is available, it constructs a non-const <code>formatter</code> and calls that.</p>
+<p>In constant-evaluation contexts it also handles pointers specially (<code>base.h:2238-2259</code>).</p>
+<p>In ordinary calls, <code>format</code> supports formatting non-const custom types through mutable references; by convention, however, the <code>format</code> member itself should be const.</p>
+<p>If you are writing a read-only formatter, passing <code>const T&amp;</code> is the simplest choice.</p>
+<h2 id="sec-2-7-heading"><span class="anchor-inline" id="sec-2-7"></span><span class="secnum">2.7</span>A forwarding chain you can run</h2>
+<p>Let us connect the points above into a small runnable example. It accepts a format string with compile-time checking, passes the parameter pack through as <code>format_args</code>, and then calls <code>vformat</code>:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 2-8</span><span class="listing-caption">A thin, checked wrapper of your own</span><span class="listing-file">log-with-fmt.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;fmt/format.h&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;string&gt;</span>
+
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span>
+<span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="n">my_log</span><span class="p">(</span><span class="n">fmt</span><span class="o">::</span><span class="n">format_string</span><span class="o">&lt;</span><span class="n">T</span><span class="p">...</span><span class="o">&gt;</span><span class="w"> </span><span class="n">pattern</span><span class="p">,</span><span class="w"> </span><span class="n">T</span><span class="o">&amp;&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">args</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">vformat</span><span class="p">(</span><span class="n">pattern</span><span class="p">.</span><span class="n">get</span><span class="p">(),</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">make_format_args</span><span class="p">(</span><span class="n">args</span><span class="p">...));</span>
+<span class="p">}</span>
+
+<span class="kt">int</span><span class="w"> </span><span class="n">main</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">auto</span><span class="w"> </span><span class="n">s</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">my_log</span><span class="p">(</span><span class="s">"value = {:&gt;6}"</span><span class="p">,</span><span class="w"> </span><span class="mi">42</span><span class="p">);</span>
+<span class="w">  </span><span class="n">fmt</span><span class="o">::</span><span class="n">print</span><span class="p">(</span><span class="s">"{}</span><span class="se">\n</span><span class="s">"</span><span class="p">,</span><span class="w"> </span><span class="n">s</span><span class="p">);</span><span class="w">          </span><span class="c1">// "value =     42"</span>
+<span class="w">  </span><span class="c1">// my_log("{:d}", "no");        // compile-time error: a string cannot use 'd'</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p><code>my_log</code>'s format-string parameter uses <code>fmt::format_string&lt;T...&gt;</code>, so <code>T...</code> is still deduced from the following <code>T&amp;&amp;... args</code>; inside the function body, <code>args</code> is an lvalue and can be passed to <code>fmt::make_format_args</code>.</p>
+<p>If <code>fmt::format_string</code> is replaced with <code>fmt::string_view</code>, the compile-time checking disappears; if it is replaced with <code>fmt::runtime</code>, you have explicitly chosen runtime checking.</p>
+<p>The degree of involvement from the type system is visible right in the signature.</p>
+<aside class="callout callout-warn"><div class="callout-head"><span class="callout-kind">warn<span class="callout-dot">·</span>Pitfall</span><span class="callout-title">Do not treat <code>format_args</code> as a container
+<code>fmt::format_args</code>, <code>fmt::basic_format_args&lt;T&gt;</code>, and the return value of <code>make_format_args</code> are all views with reference semantics. Returning a string that owns its own storage is fine; returning <code>format_args</code> that point to arguments usually is not. When you need storage, use <code>fmt::dynamic_format_arg_store&lt;fmt::format_context&gt;</code> and keep <code>push_back</code> and <code>vformat</code> in the same explicit scope.</span></div><div class="callout-body"></div></aside>
+<h2 id="sec-2-u8-heading" class="unnumbered"><span class="anchor-inline" id="sec-2-u8"></span>Summary</h2>
+<p>The first layer of <code>fmt::format</code>'s template parameters handles type deduction, and the second layer, <code>format_string&lt;T...&gt;</code>, constrains the format text at compile time.</p>
+<p><code>T&amp;&amp;...</code> looks like forwarding, but it actually leaves the job of receiving temporaries to the calling expression and the job of storage to <code>format_arg_store</code>.</p>
+<p>In that storage, scalars are kept by value, while strings and custom objects are kept by reference or pointer.</p>
+<p>With this in mind, there is a unified explanation for why <code>format_args</code> cannot be returned casually, why <code>formatter::format</code> must be const, and why <code>make_format_args</code> accepts only lvalues.</p>
+<h2 id="sec-2-u9-heading" class="unnumbered"><span class="anchor-inline" id="sec-2-u9"></span>Exercises</h2>
+<ol>
+<li>Write out the four deduction results for <code>T&amp;&amp;</code>: call <code>template&lt;class T&gt; void f(T&amp;&amp;)</code> with <code>int x</code>, <code>const int cx</code>, <code>int{}</code>, and <code>const int{}</code> in turn. State <code>T</code> and the parameter type in each case.</li>
+<li>Why can't <code>std::forward&lt;T&gt;(value)</code> simply be replaced with <code>std::move(value)</code>? Give a call site where the behavior changes after the replacement.</li>
+<li>Does the following declaration compile? <code>auto store = fmt::make_format_args(std::string(&quot;abc&quot;));</code> Try to rewrite it into a valid call, and explain the difference in lifetime before and after the change.</li>
+<li>Change this chapter's <code>my_log</code> to accept <code>fmt::string_view</code>, and observe whether an invalid format string is still rejected at compile time. Then change it to accept <code>fmt::format_string&lt;T...&gt;</code> but replace <code>T&amp;&amp;</code> with <code>const T&amp;...</code>, and check whether it is still friendly to temporary objects.</li>
+<li>Read <code>type_mapper</code> in <code>base.h</code> and list at least three examples of how an argument type's mapping to <code>value</code> storage changes the type.</li>
+</ol>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "ch-02", "kind": "body", "start": 15};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

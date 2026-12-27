@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>app-c · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter appendix" data-appendix="app-c"><span class="anchor" id="app-c"></span><header class="chapter-opener appendix-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">APPENDICES / C</span></div><div class="chapter-number" aria-hidden="true">C</div><div class="chapter-heading"><div class="chapter-kicker">Appendix C</div><h1 class="chapter-title"><span class="title-text">{fmt} 12.2.1 API Reference</span></h1><p class="chapter-deck">Entry points, types, macros, and headers, organized by task.</p></div></header><div class="chapter-body"><p>This appendix lists the commonly used {fmt} 12.2.1 interfaces by task. Header paths are relative to <code>reference/fmt/include/fmt/</code>. Wide-character versions are additionally declared only in <code>xchar.h</code> and are not listed individually.</p>
+<h2 id="sec-C-1-heading"><span class="anchor-inline" id="sec-C-1"></span><span class="secnum">C.1</span>Headers</h2>
+<table>
+<thead>
+<tr>
+<th>Header</th>
+<th>Provides</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>fmt/base.h</code></td>
+<td>Base API: <code>format_to</code>, <code>format_to_n</code>, <code>formatted_size</code>, <code>print</code>, <code>println</code>, argument storage, <code>formatter</code>, <code>format_string</code>, <code>runtime</code>, and argument/parse declarations (the class definition of <code>format_error</code> is in <code>format.h</code>)</td>
+</tr>
+<tr>
+<td><code>fmt/format.h</code></td>
+<td><code>format</code>, <code>vformat</code>, <code>to_string</code>, <code>format_error</code>, writer and floating-point implementations, formatting contexts for floating-point/integer types; includes base.h</td>
+</tr>
+<tr>
+<td><code>fmt/format-inl.h</code></td>
+<td>Details of non-inline definitions, used by <code>FMT_HEADER_ONLY</code> / <code>format.cc</code>; normally not included directly</td>
+</tr>
+<tr>
+<td><code>fmt/core.h</code></td>
+<td>As of 12.2, equivalent to <code>fmt/base.h</code> by default; define <code>FMT_DEPRECATED_HEAVY_CORE</code> for the old behavior</td>
+</tr>
+<tr>
+<td><code>fmt/compile.h</code></td>
+<td><code>FMT_COMPILE</code>, <code>_cf</code>, <code>FMT_STATIC_FORMAT</code>, and compile-time overloads of <code>formatted_size</code>/<code>format_to_n</code></td>
+</tr>
+<tr>
+<td><code>fmt/args.h</code></td>
+<td><code>dynamic_format_arg_store&lt;Context&gt;</code></td>
+</tr>
+<tr>
+<td><code>fmt/ranges.h</code></td>
+<td>Formatters for ranges/tuples/maps/sets, <code>join</code>, <code>range_formatter</code>, <code>range_format_kind</code></td>
+</tr>
+<tr>
+<td><code>fmt/chrono.h</code></td>
+<td>Formatters for <code>duration</code>, <code>time_point</code>, <code>std::tm</code>, and C++20 calendar types</td>
+</tr>
+<tr>
+<td><code>fmt/std.h</code></td>
+<td>filesystem::path, bitset, thread::id, optional, expected, variant, monostate, source_location, error_code, exception, type_info, byte, atomic, complex, reference_wrapper, and so on</td>
+</tr>
+<tr>
+<td><code>fmt/ostream.h</code></td>
+<td><code>ostream_formatter</code>, <code>streamed</code>, and <code>print</code> to <code>std::ostream</code></td>
+</tr>
+<tr>
+<td><code>fmt/printf.h</code></td>
+<td><code>printf</code>, <code>fprintf</code>, <code>sprintf</code>, <code>vprintf</code>, and other <code>%</code>-style interfaces</td>
+</tr>
+<tr>
+<td><code>fmt/xchar.h</code></td>
+<td>Wide-character <code>format</code>/<code>print</code>/<code>format_to</code>, <code>wformat_args</code>, and so on</td>
+</tr>
+<tr>
+<td><code>fmt/color.h</code></td>
+<td><code>fg</code>, <code>bg</code>, <code>emphasis</code>, <code>styled</code>, and styled <code>print</code>/<code>format</code></td>
+</tr>
+<tr>
+<td><code>fmt/os.h</code></td>
+<td><code>file</code>, <code>buffered_file</code>, <code>output_file</code>, <code>ostream</code>, and filesystem-related APIs</td>
+</tr>
+<tr>
+<td><code>fmt/fmt-c.h</code></td>
+<td>C11 <code>_Generic</code> interface: <code>fmt_format</code>/<code>fmt_print</code>/<code>fmt_arg</code>, etc. (requires linking <code>fmt::fmt-c</code>)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="sec-C-2-heading"><span class="anchor-inline" id="sec-C-2"></span><span class="secnum">C.2</span>Returning a string or writing to output</h2>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing C-1</span><span class="listing-caption">cpp</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="c1">// returns std::string; the format string is checked at compile time</span>
+<span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="n">format_string</span><span class="o">&lt;</span><span class="n">T</span><span class="p">...</span><span class="o">&gt;</span><span class="w"> </span><span class="n">fmt</span><span class="p">,</span><span class="w"> </span><span class="n">T</span><span class="o">&amp;&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">args</span><span class="p">);</span>
+<span class="c1">// runtime format string; returns std::string</span>
+<span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="nf">fmt::vformat</span><span class="p">(</span><span class="n">string_view</span><span class="w"> </span><span class="n">fmt</span><span class="p">,</span><span class="w"> </span><span class="n">format_args</span><span class="w"> </span><span class="n">args</span><span class="p">);</span>
+
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">OutputIt</span><span class="p">,</span><span class="w"> </span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span>
+<span class="n">OutputIt</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">format_to</span><span class="p">(</span><span class="n">OutputIt</span><span class="w"> </span><span class="n">out</span><span class="p">,</span><span class="w"> </span><span class="n">format_string</span><span class="o">&lt;</span><span class="n">T</span><span class="p">...</span><span class="o">&gt;</span><span class="w"> </span><span class="n">fmt</span><span class="p">,</span>
+<span class="w">                        </span><span class="n">T</span><span class="o">&amp;&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">args</span><span class="p">);</span>
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">OutputIt</span><span class="p">,</span><span class="w"> </span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span>
+<span class="n">format_to_n_result</span><span class="o">&lt;</span><span class="n">OutputIt</span><span class="o">&gt;</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">format_to_n</span><span class="p">(</span>
+<span class="w">    </span><span class="n">OutputIt</span><span class="w"> </span><span class="n">out</span><span class="p">,</span><span class="w"> </span><span class="kt">size_t</span><span class="w"> </span><span class="n">n</span><span class="p">,</span><span class="w"> </span><span class="n">format_string</span><span class="o">&lt;</span><span class="n">T</span><span class="p">...</span><span class="o">&gt;</span><span class="w"> </span><span class="n">fmt</span><span class="p">,</span><span class="w"> </span><span class="n">T</span><span class="o">&amp;&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">args</span><span class="p">);</span>
+<span class="c1">// format_to_n_result{out, size}</span>
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span>
+<span class="c1">// counts only; does not keep the output</span>
+<span class="kt">size_t</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">formatted_size</span><span class="p">(</span><span class="n">format_string</span><span class="o">&lt;</span><span class="n">T</span><span class="p">...</span><span class="o">&gt;</span><span class="w"> </span><span class="n">fmt</span><span class="p">,</span><span class="w"> </span><span class="n">T</span><span class="o">&amp;&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">args</span><span class="p">);</span>
+</code></pre></figure>
+<p><code>print</code>/<code>println</code>: <code>fmt::print(fmt, args...)</code>, <code>fmt::print(FILE*, fmt, args...)</code>, and <code>fmt::println(...)</code> all take <code>format_string&lt;T...&gt;</code>; <code>vprint</code> and <code>vprintln</code> accept <code>format_args</code>.</p>
+<p><code>fmt::runtime(s)</code> wraps a runtime format string; <code>fmt::vformat_to</code> and <code>fmt::vformat_to_n</code> are type-erased output entry points.</p>
+<p><code>fmt::to_string(value)</code> converts a single value to <code>std::string</code> in its default format; <code>fmt::format_int</code> provides fast conversion of an integer to a string.</p>
+<p>Locale-aware overloads take <code>std::locale</code>/<code>locale_ref</code> as their first parameter, for example <code>fmt::format(loc, &quot;{:L}&quot;, n)</code>.</p>
+<h2 id="sec-C-3-heading"><span class="anchor-inline" id="sec-C-3"></span><span class="secnum">C.3</span>Arguments and format strings</h2>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing C-2</span><span class="listing-caption">cpp</span></figcaption><pre tabindex="0"><code><span class="c1">// returns view-style storage; accepts only lvalues</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">make_format_args</span><span class="p">(</span><span class="n">T</span><span class="o">&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">args</span><span class="p">);</span>
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span>
+<span class="k">using</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">format_string</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="cm">/* fstring&lt;T...&gt; */</span><span class="p">;</span>
+<span class="c1">// runtime_format_string</span>
+<span class="k">auto</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">runtime</span><span class="p">(</span><span class="n">string_view</span><span class="w"> </span><span class="n">s</span><span class="p">);</span>
+<span class="c1">// runtime named arguments</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">arg</span><span class="p">(</span><span class="s">"name"</span><span class="p">,</span><span class="w"> </span><span class="n">value</span><span class="p">);</span>
+<span class="k">using</span><span class="w"> </span><span class="k">namespace</span><span class="w"> </span><span class="nn">fmt</span><span class="o">::</span><span class="nn">literals</span><span class="p">;</span>
+<span class="c1">// static named argument (C++20)</span>
+<span class="s">"name"</span><span class="n">_a</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">value</span><span class="p">;</span>
+</code></pre></figure>
+<ul>
+<li><code>fmt::format_string&lt;T...&gt;</code> is a function parameter type; <code>T...</code> cannot be deduced from it. The checking of <code>fmt::format(&quot;{:d}&quot;, 42)</code> relies on it.</li>
+<li><code>fmt::format_args</code> is a borrowed view; it can be used only for the duration of one call. The return value of <code>fmt::make_format_args</code> holds references/views to the arguments.</li>
+<li><code>fmt::dynamic_format_arg_store&lt;fmt::format_context&gt;</code>: <code>push_back(x)</code>, <code>push_back(std::cref(x))</code>, <code>push_back(fmt::arg(name, x))</code>, <code>clear()</code>, and <code>size()</code>; it is implicitly convertible to <code>fmt::format_args</code>.</li>
+</ul>
+<h2 id="sec-C-4-heading"><span class="anchor-inline" id="sec-C-4"></span><span class="secnum">C.4</span>Custom formatters</h2>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing C-3</span><span class="listing-caption">cpp</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="k">struct</span><span class="w"> </span><span class="nc">fmt</span><span class="o">::</span><span class="n">formatter</span><span class="o">&lt;</span><span class="n">MyType</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">constexpr</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">parse</span><span class="p">(</span><span class="n">fmt</span><span class="o">::</span><span class="n">format_parse_context</span><span class="o">&amp;</span><span class="w"> </span><span class="n">ctx</span><span class="p">)</span>
+<span class="w">      </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">format_parse_context</span><span class="o">::</span><span class="n">iterator</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">auto</span><span class="w"> </span><span class="n">it</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ctx</span><span class="p">.</span><span class="n">begin</span><span class="p">();</span>
+<span class="w">    </span><span class="c1">// ... consume the formatter's own specifier ...</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="n">it</span><span class="p">;</span><span class="w">                       </span><span class="c1">// must point to '}' (without consuming it)</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="k">auto</span><span class="w"> </span><span class="n">format</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">MyType</span><span class="o">&amp;</span><span class="w"> </span><span class="n">value</span><span class="p">,</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">format_context</span><span class="o">&amp;</span><span class="w"> </span><span class="n">ctx</span><span class="p">)</span><span class="w"> </span><span class="k">const</span>
+<span class="w">      </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">format_context</span><span class="o">::</span><span class="n">iterator</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="c1">// example: reuse a built-in formatter</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">format_to</span><span class="p">(</span><span class="n">ctx</span><span class="p">.</span><span class="n">out</span><span class="p">(),</span><span class="w"> </span><span class="s">"{}"</span><span class="p">,</span><span class="w"> </span><span class="n">value</span><span class="p">.</span><span class="n">field</span><span class="p">);</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">};</span>
+</code></pre></figure>
+<p>Alternatively, provide <code>auto format_as(const MyType&amp;) -&gt; SomeFormattableType;</code> (in the same namespace), or inherit from <code>formatter&lt;string_view&gt;</code>/<code>formatter&lt;int&gt;</code> and so on to reuse <code>parse</code>.</p>
+<p>The default constructor of the primary template <code>formatter&lt;T,Char,Enable&gt;</code> is deleted; <code>Enable</code> is mainly for conditional partial specializations inside the library, so do not use it for ordinary extensions.</p>
+<p>A formatter specialization must be visible before use, placed in a header, and must not violate the ODR.</p>
+<h2 id="sec-C-5-heading"><span class="anchor-inline" id="sec-C-5"></span><span class="secnum">C.5</span>Compile-time checking and compilation</h2>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing C-4</span><span class="listing-caption">cpp</span></figcaption><pre tabindex="0"><code><span class="c1">// old spelling; on the 12.2 consteval path, FMT_STRING is a no-op</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="n">FMT_STRING</span><span class="p">(</span><span class="s">"{:d}"</span><span class="p">),</span><span class="w"> </span><span class="mi">42</span><span class="p">);</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="n">fmt</span><span class="o">::</span><span class="n">runtime</span><span class="p">(</span><span class="n">pattern</span><span class="p">),</span><span class="w"> </span><span class="n">args</span><span class="p">...);</span><span class="w"> </span><span class="c1">// gives up compile-time format string checking</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="n">FMT_COMPILE</span><span class="p">(</span><span class="s">"{:&gt;8}"</span><span class="p">),</span><span class="w"> </span><span class="n">value</span><span class="p">);</span><span class="w">    </span><span class="c1">// compile-time node tree</span>
+<span class="k">using</span><span class="w"> </span><span class="k">namespace</span><span class="w"> </span><span class="nn">fmt</span><span class="o">::</span><span class="nn">literals</span><span class="p">;</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{}"</span><span class="n">_cf</span><span class="p">,</span><span class="w"> </span><span class="n">value</span><span class="p">);</span><span class="w">                 </span><span class="c1">// same as above (C++20 class NTTP)</span>
+<span class="k">constexpr</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">s</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">FMT_STATIC_FORMAT</span><span class="p">(</span><span class="s">"{}"</span><span class="p">,</span><span class="w"> </span><span class="mi">42</span><span class="p">);</span><span class="w"> </span><span class="o">//</span><span class="w"> </span><span class="n">s</span><span class="p">.</span><span class="n">str</span><span class="p">()</span><span class="o">/</span><span class="n">s</span><span class="p">.</span><span class="n">c_str</span><span class="p">(),</span><span class="w"> </span><span class="n">constant</span><span class="w"> </span><span class="n">input</span>
+</code></pre></figure>
+<p>Related macros: <code>FMT_USE_CONSTEVAL</code> (user-definable), <code>FMT_HEADER_ONLY</code>, <code>FMT_USE_EXCEPTIONS</code>, <code>FMT_USE_LOCALE</code>, <code>FMT_BUILTIN_TYPES</code>, <code>FMT_OPTIMIZE_SIZE</code> (0/1/2), <code>FMT_USE_FULL_CACHE_DRAGONBOX</code>, and <code>FMT_DEPRECATED_HEAVY_CORE</code> (restores the old core.h includes).</p>
+<p><code>FMT_VERSION</code> is 120201. The inline namespace is <code>v12</code>.</p>
+<h2 id="sec-C-6-heading"><span class="anchor-inline" id="sec-C-6"></span><span class="secnum">C.6</span>Errors, locales, and macros</h2>
+<ul>
+<li>Runtime format errors throw <code>fmt::format_error</code> (a subclass of <code>std::runtime_error</code>); compile-time errors are triggered by <code>consteval</code> checking and usually appear as <code>call to consteval function ... is not a constant expression</code>.</li>
+<li><code>fmt::system_error(code, fmt, args...)</code> constructs a <code>std::system_error</code>; <code>fmt::format_system_error</code> and <code>report_system_error</code> provide non-throwing versions.</li>
+<li><code>FMT_ASSERT</code>, <code>FMT_THROW</code>, <code>FMT_TRY</code>, and <code>FMT_CATCH</code> are internal/advanced macros that user code normally does not need to use directly.</li>
+<li>Locale overloads for wide characters or <code>std::locale</code>, and the <code>%</code> syntax specific to <code>std::chrono</code>, are not covered in this table; see <code>doc/syntax.md</code> and <code>doc/api.md</code>.</li>
+</ul>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "app-c", "kind": "body", "start": 378};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

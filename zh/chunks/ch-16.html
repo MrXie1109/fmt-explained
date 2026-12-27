@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ch-16 · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter" data-chapter="ch-16" data-part="part-2"><span class="anchor" id="ch-16"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART II / CHAPTER 16</span></div><div class="chapter-number" aria-hidden="true">16</div><div class="chapter-heading"><div class="chapter-kicker">第 16 章</div><h1 class="chapter-title"><span class="title-text">浮点数：短、准、快</span></h1><p class="chapter-deck">为什么最短往返表示不容易，Dragonbox 在 {fmt} 中承担什么，精度和舍入又怎样落地。</p></div><div class="objectives"><div class="objectives-label">本章目标 <span>OBJECTIVES</span></div><ul><li>建立 IEEE 754 二进制浮点与十进制表示之间的基本直觉</li><li>了解 Dragonbox 的最短/正确舍入目标及 {fmt} 中缓存、回退和格式化的位置</li><li>掌握 e/f/g/a、精度、特殊值与 locale 对 float 输出的影响</li></ul></div></header><div class="chapter-body"><p>在 C++ 里写 <code>0.1</code>，得到的并不是精确的十分之一。IEEE 754 的 <code>double</code> 用二进制科学计数法存值，十进制的小数分母里只要含有 2 以外的质因子，通常就无法有限表示。格式化 <code>double</code> 时，库面对的是“把一个二进制近似值写成十进制文本”的问题；读者却希望看到 <code>0.1</code>，而不是 <code>0.1000000000000000055511151231257827021181583404541015625</code>。怎样在“短”和“准”之间选一个十进制串，是浮点 writer 要解决的首要问题。</p>
+<p>这个问题的正式名字是二进制到十进制的往返转换（binary-to-decimal round-trip）。输出一个十进制串，再把它按同一种浮点类型读回来，如果得到原来的位模式，这个串就是往返的（round-trip）。在所有这些串里，短到不能再短的叫最短往返表示（shortest round-trip representation）。{fmt} 的默认 <code>{}</code> 对 <code>float</code>、<code>double</code> 追求最短往返；<code>{:f}</code>、<code>{:e}</code>、<code>{:g}</code> 等带类型或精度的形式，则按指定的小数位或有效数字生成，并用正确舍入决定最后一位。</p>
+<h2 id="sec-16-1-heading"><span class="anchor-inline" id="sec-16-1"></span><span class="secnum">16.1</span>二进制浮点的形状</h2>
+<p>以最常见的 <code>double</code> 为例，64 位被分成 1 位符号、11 位指数、52 位尾数（fraction）。规格化数的值是</p>
+<figure class="listing language-text"><figcaption class="listing-head"><span class="listing-label">代码 16-1</span><span class="listing-caption">规格化 binary64 的数值结构</span><span class="listing-file">IEEE 754</span></figcaption><pre tabindex="0"><code>(-1)^sign × (1 + fraction / 2^52) × 2^(exponent - 1023)
+</code></pre></figure>
+<p>尾数中隐藏了一个前导 1，因此文档里常说有效位数是 53 位；<code>float</code> 对应 1 位符号、8 位指数、23 位尾数，有效位数 24 位。指数取全 0 时进入非规格化数，取全 1 时表示无穷或 NaN（尾数为 0 是无穷，否则是 NaN）。<code>std::numeric_limits&lt;double&gt;::max_digits10</code> 通常为 17，意思是任何不同的 <code>double</code> 都能由 17 位有效十进制数字区分；但某个具体的 <code>double</code> 往往只需要更少的数字，比如 0.5 只需要一位 <code>5</code>。</p>
+<p>把二进制值转成十进制串时，存在一个十进制数区间，区间中的任何实数用 <code>double</code> 舍入后都得到原值。最短往返算法要在这个区间里找十进制表示最简单的点：优先用最少有效数字，位数为 1 时还可能有多个最近候选，需要平局规则决定选哪一个。直接按 <code>v * 10^p</code> 乘除后取整会累积误差，尤其在次正规数或极大指数处；所以这类算法通常借助大整数、预计算幂表或整数乘移位完成精确判断。Dragonbox 是这类算法中的一种，目标是在保持正确舍入与最短性的同时，把常用路径化简为少量整数乘法与查表。</p>
+<h2 id="sec-16-2-heading"><span class="anchor-inline" id="sec-16-2"></span><span class="secnum">16.2</span>Dragonbox 在 {fmt} 中的位置</h2>
+<p>12.2.1 的 <code>format-inl.h</code> 在 <code>namespace detail::dragonbox</code> 里实现了一套面向 <code>float</code> 与 <code>double</code> 的转换例程（<code>format-inl.h:205</code> 起）。核心入口是：</p>
+<figure class="listing language-cpp"><figcaption class="listing-head"><span class="listing-label">代码 16-2</span><span class="listing-caption">Dragonbox 的对外结果是十进制尾数与指数</span><span class="listing-file">fmt/format-inl.h:1273 附近</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">T</span><span class="o">&gt;</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">to_decimal</span><span class="p">(</span><span class="n">T</span><span class="w"> </span><span class="n">x</span><span class="p">)</span><span class="w"> </span><span class="k">noexcept</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">decimal_fp</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;</span><span class="p">;</span>
+</code></pre></figure>
+<p><code>decimal_fp&lt;T&gt;</code> 通常包含一个整数 <code>significand</code> 与一个指数 <code>exponent</code>，表示 <code>significand × 10^exponent</code>。它不做输出格式的决定，只负责把一个浮点位模式转成最小的十进制有效数与指数。后面由 <code>write_float</code> 决定写成定点、科学计数，还是插入小数点与指数符号；宽度、填充、分组、locale 都在后面的输出层处理。</p>
+<p><code>format-inl.h</code> 中的幂表缓存可以由 <code>FMT_USE_FULL_CACHE_DRAGONBOX</code> 控制。完整缓存占用更多静态数据，却能省掉每次从压缩表恢复 128 位幂值的计算；12.2.0 的变更记录说默认启用完整缓存（除非优化二进制体积）后，浮点格式化获得约 10% 到 25% 的速度提升。编译器定义了 <code>__OPTIMIZE_SIZE__</code>，或者用户显式把 <code>FMT_USE_FULL_CACHE_DRAGONBOX</code> 设为 0 时，它会退回紧凑路径（<code>format-inl.h:37-43</code>）。这是 {fmt} 的一贯权衡：默认偏向速度，体积敏感时用一个宏换回较小的二进制。</p>
+<p><code>is_fast_float&lt;T&gt;</code>（<code>format.h:713-717</code>）判断一个类型是否是 <code>is_iec559</code> 且大小不超过 <code>double</code> 的浮点类型，通常覆盖 <code>float</code> 与 <code>double</code>。</p>
+<p>只有它们、在没有显式类型且精度未指定、并且不在常量求值时，运行时 <code>write</code> 才直接调用 <code>dragonbox::to_decimal</code> 走最短路径。</p>
+<p><code>long double</code> 在不同平台可能是 80 位 x87 扩展、128 位四精度或与 <code>double</code> 相同；<code>__float128</code> 等类型走的是通用 <code>format_float</code> 路径。</p>
+<p>源码里还存在 <code>double-double</code>（<code>digits == 106</code>）的检测，说明它需要兼容比标准更宽的表示。</p>
+<p>不带说明符的 <code>write(OutputIt out, T value)</code> 有一个更快的路径（<code>format.h:3527-3588</code>）：它直接调用 <code>dragonbox::to_decimal</code>，根据指数范围选择 <code>write_fixed</code> 还是写科学计数。这个路径不经过 <code>format_specs</code> 的一般宽度/精度逻辑。正因为有它，<code>fmt::format(&quot;{}&quot;, 1.0)</code> 不需要先构造一个 <code>format_specs</code> 再走完整 writer，结果也更接近最短表示的目标。</p>
+<h2 id="sec-16-3-heading"><span class="anchor-inline" id="sec-16-3"></span><span class="secnum">16.3</span>有精度要求的转换</h2>
+<p>一旦显式给出了精度或非默认类型，最短往返就不再是目标。<code>write(OutputIt out, T value, format_specs specs, locale_ref loc)</code>（<code>format.h:3469</code> 起）会：</p>
+<ol>
+<li>若 <code>specs.localized()</code> 且 <code>write_loc</code> 能处理，先走 locale 化的路径。</li>
+<li>用 <code>signbit</code> 而不是 <code>value &lt; 0</code> 判断符号，因为 <code>NaN &lt; 0</code> 为假，而 <code>-0.0</code> 的符号位为 1。</li>
+<li>非有限值交给 <code>write_nonfinite</code>：<code>nan</code>/<code>inf</code> 的大小写受 <code>F</code>/<code>E</code>/<code>G</code> 等大写类型影响，宽度与填充仍照常处理；<code>NaN</code> 的 payload 不会按位打印。</li>
+<li>若为零填充且符号非空，先把符号写出并减少宽度，避免符号被零吞掉。</li>
+<li>对 <code>precision</code> 为负且类型为 <code>none</code> 且是 fast float 的情况，使用 Dragonbox 最短路径；其余情况使用 <code>format_float</code>，传入的精度在 <code>e</code>、<code>f</code> 等类型下会调整，最后的结果由 <code>write_float</code> 输出。</li>
+</ol>
+<p><code>format_float</code>（<code>format.h:3171</code> 起）在 <code>precision</code> 是有限数时负责生成指定长度的十进制数字，并在最后做进位与尾随零处理。源码中保留了 Dragon4 风格的 <code>format_dragon</code> 回退路径，用于较宽的类型、常量求值或必要的精确模式。对绝大多数 <code>double</code> 调用，常用的最短路径走 Dragonbox；精度受限的路径则更依赖已有的十进制转换工具。把两者说成“全是 Dragonbox”并不准确，读变更记录与 <code>format.h</code> 的分支才会知道哪条路在什么条件下启用。</p>
+<p>各种类型的规则如下，摘自 12.2.1 的语法说明与源码：</p>
+<table>
+<thead>
+<tr>
+<th>类型</th>
+<th>精度的含义</th>
+<th>默认精度（省略时）</th>
+<th>关键输出特征</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>e</code> / <code>E</code></td>
+<td>小数点后的位数</td>
+<td>6</td>
+<td>科学计数，<code>e</code>/<code>E</code> 指数标记</td>
+</tr>
+<tr>
+<td><code>f</code> / <code>F</code></td>
+<td>小数点后的位数</td>
+<td>6</td>
+<td>定点；<code>F</code> 让 <code>inf</code>/<code>nan</code> 大写</td>
+</tr>
+<tr>
+<td><code>g</code> / <code>G</code></td>
+<td>有效数字位数</td>
+<td>6</td>
+<td>指数小于 -4 或不小于精度时用科学计数；默认去除尾随零</td>
+</tr>
+<tr>
+<td><code>a</code> / <code>A</code></td>
+<td>十六进制有效数的小数位数</td>
+<td>能往返的最短位数</td>
+<td>始终写出 <code>0x</code>/<code>0X</code> 前缀与 <code>p</code> 指数</td>
+</tr>
+<tr>
+<td>无类型</td>
+<td>不适用（指定精度时按什么处理见下）</td>
+<td>最短往返</td>
+<td>必要时可在定点与科学计数之间切换</td>
+</tr>
+</tbody>
+</table>
+<p>无类型而带精度的调用，例如 <code>fmt::format(&quot;{:.3}&quot;, 1.2345)</code>，会按 <code>g</code> 的一般风格使用有效数字精度；源码在 <code>format_float</code> 的调用入口把 <code>exp_upper</code> 作为默认上界。<code>precision == 0</code> 时 <code>g</code> 会被调整为 1，这是沿用 C/Python 类格式化规则的细节，源码在 <code>precision == 0</code> 分支里直接设 <code>precision = 1</code>。</p>
+<p><code>{:g}</code> 的尾随零裁剪由 <code>format_float</code> 末尾的 <code>if (!fixed &amp;&amp; !specs.alt())</code> 完成：如果不带 <code>#</code>，它从缓冲末尾删除 <code>'0'</code> 并调整指数；带 <code>#</code> 时保留尾随零和小数点。<code>{:e}</code> 与 <code>{:f}</code> 是否强制带小数点，则由 <code>alt</code> 标志决定；源码在进入 <code>format_float</code> 前对这些规格做了 <code>specs.set_alt()</code> 的调整，以保证与格式化语义一致。</p>
+<h2 id="sec-16-4-heading"><span class="anchor-inline" id="sec-16-4"></span><span class="secnum">16.4</span>符号、非有限值与负零</h2>
+<p><code>fmt::format(&quot;{}&quot;, -0.0)</code> 会输出 <code>-0</code>，因为符号取自 <code>signbit</code>；如果先比较 <code>value &lt; 0</code>，负零会被当成正数。</p>
+<p><code>fmt::format(&quot;{:+}&quot;, 0.0)</code> 得到 <code>+0</code>，<code>fmt::format(&quot;{: f}&quot;, -0.0)</code> 中符号与空格规则同样按 <code>signbit</code> 与 <code>sign</code> 结合。</p>
+<p>符号选项在浮点 writer 里的应用与整数共用“前缀位置”的概念，但浮点的符号是在 <code>format_float</code> 或 <code>write_float</code> 里另行拼到有效数字前面的。</p>
+<p><code>NaN</code> 的比较性质导致它不能按 <code>value == value</code> 以外的方式判断；<code>isnan</code> 在 {fmt} 里用 <code>value != value</code> 实现，以避免 <code>std::isnan</code> 对 <code>__float128</code> 等类型不可用。</p>
+<p>无穷与 NaN 的文本是 <code>inf</code>/<code>nan</code> 或大写的 <code>INF</code>/<code>NAN</code>，带符号时前面加 <code>-</code>；不带 <code>F</code>/<code>E</code>/<code>G</code> 等大写类型时是小写。</p>
+<p>宽度会把这些短字符串按总宽度填充；非有限值默认左对齐，因此 <code>{:8}</code> 对 <code>nan</code> 得到 <code>nan     </code>，显式 <code>{:&gt;8}</code> 才得到 <code>     nan</code>。</p>
+<p><code>{:08}</code> 对非有限值也不使用零填充：它按数值默认对齐，用空格补足宽度。源码的 <code>write_nonfinite</code> 调用 <code>write_padded</code> 时没有传 <code>default_align</code>，默认模板实参是 <code>align::left</code>。</p>
+<p><code>a</code>/<code>A</code> 的实现与十进制路径分开。<code>format_hexfloat</code>（<code>format.h:3071-3155</code>）直接拆 IEEE 754 的位：把有效数按每 4 位一组写成十六进制数字，计算前导位与指数；带精度时会做十六进制舍入，去掉尾随零，再补齐到指定位数。它<strong>总是</strong>写出 <code>0x</code> 或 <code>0X</code> 前缀，<code>#</code> 只负责强制小数点。例如：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 16-3</span><span class="listing-caption">十六进制浮点的实际输出（12.2.1 实测）</span><span class="listing-file">hexfloat.cpp</span></figcaption><pre tabindex="0"><code><span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:a}"</span><span class="p">,</span><span class="w"> </span><span class="mf">1.5</span><span class="p">);</span><span class="w">    </span><span class="c1">// "0x1.8p+0"</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:#a}"</span><span class="p">,</span><span class="w"> </span><span class="mf">1.5</span><span class="p">);</span><span class="w">   </span><span class="c1">// "0x1.8p+0"</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:a}"</span><span class="p">,</span><span class="w"> </span><span class="mf">1.0</span><span class="p">);</span><span class="w">    </span><span class="c1">// "0x1p+0"</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:#a}"</span><span class="p">,</span><span class="w"> </span><span class="mf">1.0</span><span class="p">);</span><span class="w">   </span><span class="c1">// "0x1.p+0"</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:A}"</span><span class="p">,</span><span class="w"> </span><span class="mf">1.5</span><span class="p">);</span><span class="w">    </span><span class="c1">// "0X1.8P+0"</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:.3a}"</span><span class="p">,</span><span class="w"> </span><span class="mf">1.5</span><span class="p">);</span><span class="w">  </span><span class="o">//</span><span class="w"> </span><span class="s">"0x1.800p+0"</span>
+</code></pre></figure>
+<p>官方 <code>syntax.md</code> 中“<code>#</code> 添加 <code>0x</code> 前缀”的文字与 12.2.1 源码不符；写测试时以源码行为为准。精度在 <code>a</code> 下是十六进制小数位数；省略时源码保留能表达该值的最少十六进制位，并删除末尾的零。</p>
+<h2 id="sec-16-5-heading"><span class="anchor-inline" id="sec-16-5"></span><span class="secnum">16.5</span>locale、分组与小数点</h2>
+<p>带 <code>L</code> 的浮点说明符会先尝试 <code>write_loc</code>，它通过 <code>format_facet&lt;std::locale&gt;</code> 把 locale 的 <code>decimal_point</code>、<code>thousands_sep</code> 与分组规则施加到转换后的数字上；这一步需要 <code>FMT_USE_LOCALE</code> 为真，否则 <code>write_loc</code> 返回 false，后面的普通 <code>write_float</code> 仍能写出格式，只是没有分组。</p>
+<p><code>write_float</code> 内部用 <code>digit_grouping</code> 或常量求值时的 <code>fallback_digit_grouping</code>；<code>do_write_float</code> 根据类型是 <code>fixed</code> 还是指数决定先写符号、整数部分、分组、小数点或者有效数加指数。</p>
+<p><code>L</code> 对 <code>g</code> 等类型的分组位置与指数书写有细节，整个流程比普通 <code>write_float</code> 更长，只有在真正需要面向当前 locale 的数字显示时才值得启用。</p>
+<p>缺省 locale（空 <code>locale_ref</code>）的 <code>decimal_point</code> 是 <code>.</code>，<code>thousands_sep</code> 为空。<code>write_float</code> 对空 locale 使用快速的 <code>digit_grouping</code> 实例，开销主要在一次空的分组判断，不会去反复查全局 locale。这就是 {fmt} 默认输出跨平台稳定、同时仍能在需要时本地化的实现基础。</p>
+<h2 id="sec-16-6-heading"><span class="anchor-inline" id="sec-16-6"></span><span class="secnum">16.6</span>正确性、测试与性能</h2>
+<p>浮点格式化是库中最容易产生“看起来对、边界上错”的部分。测试 <code>format-test.cc</code> 里能看到大量带精确期望值的用例：<code>0.1</code> 的最短表示、<code>1e-4</code> 与 <code>1e-5</code> 的定点/科学计数切换、<code>1e15</code> 与 <code>1e16</code> 的阈值、<code>0.099L</code> 的两位定点、<code>0.1</code> 在 16 位有效数字下的表示，以及次正规数、上下界、负零、舍入到偶数等。</p>
+<p><code>test/fuzzing/float.cc</code> 则把随机位模式喂给格式化器，寻找崩溃与明显的分歧。</p>
+<p>浮点部分还包含一个 <code>bigint</code> 的 formatter，用于在测试或诊断中打印大整数中间结果（<code>format-inl.h:1399</code> 附近）。</p>
+<p>12.2.1 的变更记录给出了 12.2.0 引入完整 Dragonbox 缓存前后的一组基准（Apple M1 Pro、Clang 17，随机数字，越小越好）：</p>
+<table>
+<thead>
+<tr>
+<th>方法</th>
+<th style="text-align:right">时间（ns/次）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>fmt（完整缓存）</td>
+<td style="text-align:right">22.07</td>
+</tr>
+<tr>
+<td>fmt（紧凑缓存）</td>
+<td style="text-align:right">29.55</td>
+</tr>
+<tr>
+<td>ryu</td>
+<td style="text-align:right">35.21</td>
+</tr>
+<tr>
+<td>double-conversion</td>
+<td style="text-align:right">81.81</td>
+</tr>
+<tr>
+<td><code>sprintf</code></td>
+<td style="text-align:right">726.27</td>
+</tr>
+<tr>
+<td><code>ostringstream</code></td>
+<td style="text-align:right">864.34</td>
+</tr>
+</tbody>
+</table>
+<p>这组数据说明的是该提交、该机器、该转换任务下的相对位置，不是适用于所有平台的定律。<code>sprintf</code> 与 iostreams 的数字包含了 locale 机制、格式化引擎与缓冲的开销；{fmt} 的 22ns 只是转换核心附近，不包括上层 <code>std::string</code> 分配或用户提供的输出端。读性能表时把测试的范围问清楚，比争论“谁最快”有价值。</p>
+<p>浮点 writer 还可以在常量求值中使用吗？12.x 将 <code>write</code> 与相关函数标成 <code>FMT_CONSTEXPR20</code>，在支持 C++20 常量求值的编译器上，<code>FMT_COMPILE</code> 的编译期路径可以把某些浮点转换放在编译期完成。<code>is_fast_float</code> 且 <code>is_constant_evaluated()</code> 时会退回 <code>write&lt;Char&gt;(out, value, format_specs())</code> 的通用路径，因为 Dragonbox 查表与 <code>memcpy</code> 等实现未必都能在常量求值中使用。这种“同一种输出语义，不同的求值实现”是在新旧编译能力之间逐渐迁移的结果。</p>
+<h2 id="sec-16-u7-heading" class="unnumbered"><span class="anchor-inline" id="sec-16-u7"></span>本章小结</h2>
+<p>浮点格式化把二进制值转成一份十进制有效数与指数，再按说明符写成定点、科学计数或十六进制形式。<code>float</code>/<code>double</code> 的默认无说明符路径使用 Dragonbox 得到最短往返表示；有精度或类型要求的路径通过 <code>format_float</code> 与 <code>write_float</code> 做正确舍入和格式选择；更宽的类型走通用回退。符号必须看 <code>signbit</code>，非有限值、负零、十六进制前缀与大小写各有分支。<code>L</code> 在最后阶段施加 locale 分组与小数点，默认路径保持 locale 无关。浮点 writer 的复杂度主要来自“短”和“准”的不变量，而不是字符拼装的技巧。</p>
+<h2 id="sec-16-u8-heading" class="unnumbered"><span class="anchor-inline" id="sec-16-u8"></span>思考与练习</h2>
+<ol>
+<li>用 <code>std::bit_cast&lt;uint64_t&gt;</code>（C++20）查看 <code>0.1</code>、<code>0.5</code>、<code>1.0/3</code> 与 <code>-0.0</code> 的十六进制位模式，指出符号位、指数与尾数。再把 <code>fmt::format(&quot;{}&quot;, x)</code> 的结果用 <code>std::from_chars</code> 或 <code>strtod</code> 读回，验证是否得到同一位模式。</li>
+<li>为什么 <code>{:.0f}</code> 对 <code>0.5</code>、<code>1.5</code> 的舍入方向需要“round to even”？在 <code>format_float</code> 或 <code>format-test.cc</code> 中找一个相关测试，说明库如何保证。</li>
+<li>不用代码，预测 <code>fmt::format(&quot;{}&quot;, 1e-4)</code>、<code>fmt::format(&quot;{}&quot;, 1e-5)</code>、<code>fmt::format(&quot;{}&quot;, 1e15)</code>、<code>fmt::format(&quot;{}&quot;, 1e16)</code> 的结果，再与 <code>{:g}</code> 的结果比较。解释 <code>{}</code> 的“最短往返”与 <code>{:g}</code> 的“有效数字”为什么会在这些点上分叉。</li>
+<li>阅读 <code>format_hexfloat</code>，验证 <code>{:#a}</code> 与 <code>{:a}</code> 对 <code>1.0</code> 的差异来自哪一行条件。说明如果按照 syntax 文档实现，会让哪个 <code>alt</code> 条件失效。</li>
+<li>在 <code>FMT_USE_FULL_CACHE_DRAGONBOX</code> 打开与关闭两种编译配置下，分别编译一个对大数组 <code>double</code> 调用 <code>fmt::format(&quot;{}&quot;, x)</code> 的微型基准（建议用 <code>FMT_COMPILE</code>）。记录可执行文件大小与运行时间，不要把结果外推到你的生产平台。</li>
+</ol>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "ch-16", "kind": "body", "start": 135};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

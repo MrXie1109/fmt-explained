@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ch-26 · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter" data-chapter="ch-26" data-part="part-3"><span class="anchor" id="ch-26"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART III / CHAPTER 26</span></div><div class="chapter-number" aria-hidden="true">26</div><div class="chapter-heading"><div class="chapter-kicker">第 26 章</div><h1 class="chapter-title"><span class="title-text">浮点：借力 std::to_chars</span></h1><p class="chapter-deck">不重写 Dragonbox，先用标准库完成最短表示、定点、科学计数与十六进制浮点。</p></div><div class="objectives"><div class="objectives-label">本章目标 <span>OBJECTIVES</span></div><ul><li>理解 std::to_chars 的最短、定点、科学和十六进制模式</li><li>在 mini 中实现精度、特殊值、符号与大写格式，并与 {fmt} 做差分</li><li>明确低配实现与 Dragonbox 在算法、区域设置和性能上的差异</li></ul></div></header><div class="chapter-body"><p>第 16 章花了很大力气解释 Dragonbox 与最短往返。到了 mini，如果从头实现 Dragonbox，第三部分会多出两千行整数运算与查表，读者也会在二进制指数里迷路。低配版借力 C++17 的 <code>std::to_chars</code>：它已经能处理最短表示、定点、科学计数与十六进制浮点，只是格式语义与 {fmt} 不完全相同。这一章的任务是把这些差异补在 mini 的 writer 边界上：正确分类非有限值，保留原始浮点宽度，按 {fmt} 的阈值重新排版最短形式。</p>
+<h2 id="sec-26-1-heading"><span class="anchor-inline" id="sec-26-1"></span><span class="secnum">26.1</span>存进联合体的浮点还带着宽度</h2>
+<p><code>arg_view</code> 只有一个 <code>long double floating</code> 成员，但它在构造时用 <code>float_rank</code> 记下原类型：<code>float</code> 为 1、<code>double</code> 为 2、<code>long double</code> 为 3。</p>
+<p><code>format_floating(out, value, rank, specs)</code> 根据 rank 把值交给 <code>format_floating_impl&lt;Real&gt;</code> 的对应实例。</p>
+<p>为什么不直接把所有值都当 <code>long double</code> 调 <code>to_chars</code>？因为最短往返的“最短”依赖目标类型的精度：<code>0.1f</code> 的最短 <code>float</code> 表示是 <code>0.1f</code>，而把它先转成 <code>long double</code> 后再求最短十进制，会得到一长串额外的有效数字，因为 <code>long double</code> 看见了 <code>float</code> 舍入后的精确二进制值。</p>
+<p>rank 让 mini 在用统一联合体存值的同时，按原类型查询正确的转换。</p>
+<p><code>format_floating_impl&lt;Real&gt;</code> 先做符号与有限性判断。</p>
+<p><code>std::signbit(value)</code> 能识别 <code>-0.0</code>；<code>std::isnan</code> 与 <code>std::isinf</code> 分别给出文本 <code>nan</code>/<code>inf</code> 或大写变体。</p>
+<p>非有限值不进入 <code>to_chars</code>，宽度填充时默认<strong>左对齐</strong>——这一点由 {fmt} 的对照测试确认：<code>fmt::format(&quot;{:10}&quot;, INFINITY)</code> 得到 <code>inf</code> 后跟七个空格，而不是右对齐的前置空格。</p>
+<p><code>format_builtin</code> 对浮点调用时走的是同一个 <code>append_padded_text</code>，条件在 <code>format_floating_impl</code> 中用 <code>numeric_default = !nonfinite</code> 传入。</p>
+<p>符号由 mini 自己添加。<code>std::to_chars</code> 对负数会写 <code>-</code>，但我们要在零填充时把符号与数字分开、对 <code>+</code>/空格 选项支持统一处理；因此先取 <code>magnitude = std::fabs(value)</code>，按 <code>signbit</code> 与 <code>specs.sign</code> 生成 <code>sign</code>，再转换绝对值。这避免了“负数的零填充把负号放在零后面”的 bug，对 <code>NaN</code> 也安全，因为 <code>NaN</code> 的符号不从大小比较得到。</p>
+<h2 id="sec-26-2-heading"><span class="anchor-inline" id="sec-26-2"></span><span class="secnum">26.2</span>各种呈现类型</h2>
+<p><code>format_floating_impl</code> 的分支对应 <code>format_specs::type</code>：</p>
+<table>
+<thead>
+<tr>
+<th>type</th>
+<th>调用 <code>std::to_chars</code> 的参数</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0，未给精度</td>
+<td>不带格式参数</td>
+<td>最短表示；随后按 {fmt} 的阈值重排</td>
+</tr>
+<tr>
+<td>0，给了精度</td>
+<td><code>general</code> + precision</td>
+<td>{fmt} 的无类型带精度按有效数字处理</td>
+</tr>
+<tr>
+<td><code>f</code> / <code>F</code></td>
+<td><code>fixed</code> + precision</td>
+<td>缺省精度 6</td>
+</tr>
+<tr>
+<td><code>e</code> / <code>E</code></td>
+<td><code>scientific</code> + precision</td>
+<td>缺省精度 6</td>
+</tr>
+<tr>
+<td><code>g</code> / <code>G</code></td>
+<td><code>general</code> + precision</td>
+<td>缺省精度 6；precision 为 0 时按 1 处理</td>
+</tr>
+<tr>
+<td><code>a</code> / <code>A</code></td>
+<td><code>hex</code> + 可选 precision</td>
+<td>前面补 <code>0x</code>/<code>0X</code>，大写时转换十六进制字母与 <code>p</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>std::to_chars</code> 的返回是 <code>std::to_chars_result{ptr, ec}</code>；mini 把 <code>buf</code> 与 <code>ptr</code> 之间的字符复制到 <code>body</code>。</p>
+<p>这里的 <code>buf[512]</code> 只覆盖常规精度：<code>{:.1074f}</code> 对 double 的最小次正规数，或 <code>{:f}</code> 对 <code>long double</code> 的最大值，都会因 <code>ec == std::errc::value_too_large</code> 被 mini 报告为 <code>&quot;floating-point formatting failed&quot;</code>。</p>
+<p>这不是内存越界，但属于未记录的长度上限；改为按需扩容或动态缓冲才能消除。对负零、次正规数、极大极小值，<code>to_chars</code> 的库实现负责具体位运算；mini 不验证结果，只通过对照测试检查代表性输入。</p>
+<p><code>e/E</code> 与 <code>g/G</code> 的输出大小写由 <code>upper</code> 标志控制：<code>to_chars</code> 生成小写，mini 遍历 <code>body</code> 把 <code>e</code> 改为 <code>E</code>、<code>p</code> 改为 <code>P</code>，并转换十六进制 <code>a..f</code>。</p>
+<p><code>F</code>/<code>G</code> 等本身不改变十进制数字，只改变非有限值与大写指数；这与 {fmt} 一致。</p>
+<p><code>a/A</code> 的 <code>to_chars</code> 输出没有 <code>0x</code> 前缀，mini 先写 <code>0x</code> 或 <code>0X</code>，再复制有效数；若精度给出，会传给 hex 重载。</p>
+<p>注意 mini 对十六进制浮点的 <code>#</code> 因解析器拒绝而不可达，这是与 {fmt} 的一处能力差异。</p>
+<h2 id="sec-26-3-heading"><span class="anchor-inline" id="sec-26-3"></span><span class="secnum">26.3</span>重排最短表示：为什么 to_chars 还不够</h2>
+<p>libstdc++ 的最短 <code>to_chars</code> 采用类似 <code>printf(&quot;%g&quot;)</code> 的阈值：<code>1e-4</code> 被写成 <code>1e-04</code>，<code>1e15</code> 被写成 <code>1e+15</code>。</p>
+<p>{fmt} 的默认 <code>{}</code> 不是 <code>%g</code>：它使用 <code>use_fixed(exp, exp_upper)</code>，在十进制指数 <code>exp ∈ [-4, exp_upper)</code> 时选定点，<code>exp_upper = min(16, digits10+1)</code>；对 <code>double</code> 是 16，所以 <code>1e15</code> 写成 <code>1000000000000000</code>，<code>1e16</code> 才写成 <code>1e+16</code>。</p>
+<p>mini 不能把 <code>to_chars</code> 的原始结果直接交出去，否则这两个看起来很小的差别会被差分测试立刻抓住。</p>
+<p><code>normalize_shortest(raw, exp_upper)</code> 做的是纯文本重排：把 <code>raw</code> 拆成尾数与可选指数；把尾数写成数字串并记录十进制小数点的位置；去掉前导零与尾随零；算出第一个有效数字的指数 <code>E</code>。若 <code>-4 &lt;= E &lt; exp_upper</code>，就用定点形式重新插入小数点或补零；否则写成 <code>d.ddde±xx</code>，指数至少两位。例如：</p>
+<table>
+<thead>
+<tr>
+<th><code>to_chars</code> 原串</th>
+<th>数字串与指数</th>
+<th>采用形式</th>
+<th>输出</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>&quot;1e-04&quot;</code></td>
+<td><code>digits &quot;1&quot;, E = -4</code></td>
+<td>fixed</td>
+<td><code>0.0001</code></td>
+</tr>
+<tr>
+<td><code>&quot;1e+15&quot;</code></td>
+<td><code>digits &quot;1&quot;, E = 15</code></td>
+<td>fixed</td>
+<td><code>1000000000000000</code></td>
+</tr>
+<tr>
+<td><code>&quot;0.1&quot;</code></td>
+<td><code>digits &quot;1&quot;, E = -1</code></td>
+<td>fixed</td>
+<td><code>0.1</code></td>
+</tr>
+<tr>
+<td><code>&quot;1.23e+20&quot;</code></td>
+<td><code>digits &quot;123&quot;, E = 20</code></td>
+<td>scientific</td>
+<td><code>1.23e+20</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>exp_upper</code> 用 <code>std::numeric_limits&lt;Real&gt;::digits10 + 1</code> 再与 16 取最小值，与 {fmt} 的 <code>exp_upper&lt;T&gt;()</code> 一致。</p>
+<p><code>float</code> 的 digits10 为 6，upper 为 7；所以 <code>float</code> 的 <code>1e6</code> 会写成定点，<code>1e7</code> 用科学计数。</p>
+<p>这与 {fmt} 的 <code>use_fixed</code> 相同。对于指数很大的次正规数，<code>to_chars</code> 的字符串可能带三位指数，<code>std::to_string</code> 不会截断它；<code>normalize_shortest</code> 只补足两位，不丢失第三位。</p>
+<p>这个函数处理的是 ASCII 文本，所以不需要上一步的 <code>float_rank</code> 之外的浮点逻辑。它也有边界缺陷：如果 <code>to_chars</code> 的最短结果在尾数末尾带有零（通常不会），剪掉零后 <code>E</code> 不变、有效数字长度变小；当前的规范化会在剪零前计算 <code>decimal_pos</code>，在一般情形下 <code>E</code> 不受影响。对 <code>raw = &quot;0&quot;</code> 会直接返回 <code>&quot;0&quot;</code>，符号由外层添加。<code>normalize_shortest</code> 没有处理 <code>nan</code>/<code>inf</code>，因为它们在更早的分支里已经被拦截。</p>
+<h2 id="sec-26-4-heading"><span class="anchor-inline" id="sec-26-4"></span><span class="secnum">26.4</span>精度、缺省值与大写</h2>
+<p><code>e/E</code> 与 <code>f/F</code> 的缺省精度是 6：<code>fmt::format(&quot;{:f}&quot;, 1.0)</code> 得到 <code>1.000000</code>（测试里不是用 <code>{}</code> 的最短 <code>1</code>）。</p>
+<p><code>g/G</code> 省略精度时也为 6；如果显式写 <code>{:.0g}</code>，mini 先把它改成 1，再调用 <code>general</code>，这与 C <code>%g</code> 和 {fmt} 的行为一致。</p>
+<p><code>no type</code> 但有精度时，mini 按 <code>general</code> 处理（<code>{:.3}</code> 对 1.2345 得到 <code>1.23</code>），它在 <code>format_specs.precision</code> 中保留 <code>-1</code> 来表示未给精度；<code>format_floating_impl</code> 用 <code>precision = specs.precision</code>，在每个分支内补缺省值，而不是修改 <code>specs</code> 给别的 writer 看到。</p>
+<p><code>precision</code> 对 <code>std::to_chars</code> 的含义与 {fmt} 大体一致，但舍入方式由标准库实现决定；C++ 标准要求 shortest/fixed/scientific/general 的结果能往返或按 round-to-nearest，主流标准库都遵循。<code>to_chars</code> 对 <code>hex</code> 的精度重载在 C++17 中并非所有旧版 libstdc++ 都完整实现，这是 mini 要求较新编译器的一个原因。对照测试列了 <code>{:a}</code>、<code>{:A}</code>、<code>{:.3a}</code>、<code>{:a}</code> 对 1.5 等，在 GCC 15.2 上通过；旧编译器应视为未经验证。</p>
+<p><code>upper</code> 对非有限值还要处理：<code>fmt::format(&quot;{:F}&quot;, inf)</code> 给 <code>INF</code>，<code>fmt::format(&quot;{:G}&quot;, nan)</code> 给 <code>NAN</code>，而 <code>{}</code> 给 <code>inf</code>/<code>nan</code>。</p>
+<p>mini 在生成 <code>body</code> 时按 <code>upper</code> 选择；不带类型时 <code>upper=false</code>。</p>
+<p>符号 <code>-inf</code> 的负号来自 <code>signbit</code>，NaN 的符号位在标准库实现之间可能不同，mini 用 <code>std::signbit</code> 与 {fmt} 一致。</p>
+<h2 id="sec-26-5-heading"><span class="anchor-inline" id="sec-26-5"></span><span class="secnum">26.5</span>与 Dragonbox 的差距</h2>
+<p>mini 的浮点转换质量依赖 <code>std::to_chars</code> 的实现：</p>
+<ul>
+<li>最短表示的正确性、正确舍入与速度都由标准库保证，mini 不自证这些性质；</li>
+<li>{fmt} 的 Dragonbox 查表缓存与 <code>FMT_USE_FULL_CACHE_DRAGONBOX</code> 在 mini 中不存在；</li>
+<li>mini 的 <code>long double</code> 走 libstdc++ 的 <code>to_chars</code> 重载，性能与输出不一定与 {fmt} 的宽类型回退一致；</li>
+<li>locale 分组、<code>L</code>、十进制小数点的本地化全部不支持；<code>#</code> 对浮点被解析器拒绝；</li>
+<li><code>std::to_chars</code> 在常量求值中不可用（当前标准库实现通常不是 <code>constexpr</code>），所以 mini 的浮点 writer 不能在 <code>consteval</code> 中运行；<code>_mcf</code> 计划只在运行期重放，不在编译期生成浮点字符串。</li>
+</ul>
+<p>这些差距让 mini 的浮点代码只有几十行核心逻辑，而不是 {fmt} 中数百行位操作与表格。对照测试的 91 项中，涉及 double/float 的默认、宽度、精度、特殊值与十六进制形式的用例全部一致；这说明“借标准库 + 补语义边界”足以支撑一个教学实现。要真正理解第 16 章的算法，仍需要回到 {fmt} 的 <code>dragonbox::to_decimal</code> 与 <code>format_float</code>。</p>
+<h2 id="sec-26-u6-heading" class="unnumbered"><span class="anchor-inline" id="sec-26-u6"></span>本章小结</h2>
+<p>mini 的浮点 writer 用 <code>float_rank</code> 保留原始浮点宽度，用 <code>std::to_chars</code> 完成 shortest、fixed、scientific、general 与 hex 的转换，再自行添加符号、大写、宽度与零填充。<code>normalize_shortest</code> 修正了 <code>to_chars</code> 与 {fmt} 对默认最短表示的无类型阈值差异；非有限值与大写规则通过分支处理。它不支持浮点 <code>#</code>、locale 与编译期浮点转换，转换正确性与速度依赖标准库实现。下一章转向用户类型的 <code>formatter</code> 协议，这也是 mini 从“内置类型集合”走向“可扩展库”的一步。</p>
+<h2 id="sec-26-u7-heading" class="unnumbered"><span class="anchor-inline" id="sec-26-u7"></span>思考与练习</h2>
+<ol>
+<li>对 <code>1e-4</code>、<code>1e-5</code>、<code>1e15</code>、<code>1e16</code> 分别调用 <code>std::to_chars</code> 的默认最短重载与 mini 的 <code>format(&quot;{}&quot;, x)</code>，把原始结果与重排结果列出来。<code>normalize_shortest</code> 在这四个值上分别走了哪条分支？</li>
+<li>修改 <code>float_rank</code> 的赋值，使所有 <code>float</code> 也以 <code>double</code> 精度处理。比较 <code>mini::format(&quot;{}&quot;, 3.14159f)</code> 的前后输出；为什么这与 <code>fmt</code> 的结果会不同？</li>
+<li><code>mini::format(&quot;{:10}&quot;, inf)</code> 为什么左对齐？在 <code>format_floating_impl</code> 中把它改成右对齐，然后看对照测试的哪一项失败；据此确认 {fmt} 的规则。</li>
+<li>把 <code>normalize_shortest</code> 对 <code>raw = &quot;1.2300&quot;</code>、<code>raw = &quot;1e-340&quot;</code>、<code>raw = &quot;0.0000&quot;</code> 分别手算一次。最后一项在现实 <code>to_chars</code> 输出中会出现吗？为什么？</li>
+<li>尝试实现 <code>#</code> 对 <code>g</code> 的语义，或解释为什么仅靠 <code>std::to_chars</code> 的 <code>general</code> 重载很难做到。你会怎样设计测试来对比 <code>{:#g}</code>、<code>{:g}</code> 的尾零？</li>
+</ol>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "ch-26", "kind": "body", "start": 218};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

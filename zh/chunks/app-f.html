@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="zh-CN" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>app-f · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter appendix" data-appendix="app-f"><span class="anchor" id="app-f"></span><header class="chapter-opener appendix-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">APPENDICES / F</span></div><div class="chapter-number" aria-hidden="true">F</div><div class="chapter-heading"><div class="chapter-kicker">附录 F</div><h1 class="chapter-title"><span class="title-text">源码坐标与延伸阅读</span></h1><p class="chapter-deck">本书引用的源码文件、函数与文档出处，以及继续读下去的路标。</p></div></header><div class="chapter-body"><p>本附录列出正文引用最密集的源码位置与延伸阅读入口。行号基于提交 <code>208219daff58f2a7438f6931cc2ddc358acf33ef</code>（{fmt} 12.2.1）；再次提醒：主分支上的行号会移动，用 <code>git show 12.2.1:path</code> 可以查看固定版本。</p>
+<h2 id="sec-F-1-heading"><span class="anchor-inline" id="sec-F-1"></span><span class="secnum">F.1</span>{fmt} 核心位置</h2>
+<table>
+<thead>
+<tr>
+<th>主题</th>
+<th>文件与位置（12.2.1）</th>
+<th>正文</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>版本与命名空间</td>
+<td><code>include/fmt/base.h:24</code>（<code>FMT_VERSION 120201</code>）、<code>:257-263</code></td>
+<td>第 9 章</td>
+</tr>
+<tr>
+<td><code>formatter</code> 主模板</td>
+<td><code>base.h:631-638</code></td>
+<td>第 3、17 章</td>
+</tr>
+<tr>
+<td><code>report_error</code></td>
+<td><code>base.h:640-643</code></td>
+<td>第 3、6、13 章</td>
+</tr>
+<tr>
+<td><code>presentation_type</code> / <code>format_specs</code></td>
+<td><code>base.h:646-703</code>、<code>:822-831</code></td>
+<td>第 11、15 章</td>
+</tr>
+<tr>
+<td><code>type</code> 枚举、类型集合</td>
+<td><code>base.h:964-1037</code></td>
+<td>第 12 章</td>
+</tr>
+<tr>
+<td><code>named_arg</code> / <code>named_arg_info</code></td>
+<td><code>base.h:1053-1070</code></td>
+<td>第 12 章</td>
+</tr>
+<tr>
+<td><code>format_as</code> 检测</td>
+<td><code>base.h:1119-1146</code></td>
+<td>第 5、17 章</td>
+</tr>
+<tr>
+<td><code>type_mapper</code> / <code>mapped_t</code></td>
+<td><code>base.h:1161-1215</code></td>
+<td>第 5、24 章</td>
+</tr>
+<tr>
+<td><code>parse_context</code> / <code>compile_parse_context</code></td>
+<td><code>base.h:843-900</code>、<code>:1232-1262</code></td>
+<td>第 7、11、13 章</td>
+</tr>
+<tr>
+<td><code>parse_format_specs</code></td>
+<td><code>base.h:1444-1578</code></td>
+<td>第 11 章</td>
+</tr>
+<tr>
+<td><code>parse_format_string</code> / <code>parse_replacement_field</code></td>
+<td><code>base.h:1581-1640</code></td>
+<td>第 7、11、14 章</td>
+</tr>
+<tr>
+<td><code>format_string_checker</code> / <code>invoke_parse</code></td>
+<td><code>base.h:1661-1738</code></td>
+<td>第 7、13 章</td>
+</tr>
+<tr>
+<td><code>value&lt;Context&gt;</code> / <code>custom_value</code></td>
+<td><code>base.h:2115-2268</code></td>
+<td>第 8、12 章</td>
+</tr>
+<tr>
+<td><code>format_arg_store</code> / <code>arg_t</code> / descriptor</td>
+<td><code>base.h:2277-2355</code></td>
+<td>第 4、12 章</td>
+</tr>
+<tr>
+<td><code>basic_format_arg</code> / <code>visit</code> / <code>format_custom</code></td>
+<td><code>base.h:2451-2521</code></td>
+<td>第 8、12、14 章</td>
+</tr>
+<tr>
+<td><code>basic_format_args</code> / <code>get</code> / <code>get_id</code></td>
+<td><code>base.h:2532-2627</code></td>
+<td>第 12 章</td>
+</tr>
+<tr>
+<td><code>fstring</code> / <code>format_string</code> / <code>runtime</code></td>
+<td><code>base.h:2667-2732</code></td>
+<td>第 6、13 章</td>
+</tr>
+<tr>
+<td><code>make_format_args</code></td>
+<td><code>base.h:2759-2766</code></td>
+<td>第 2、12 章</td>
+</tr>
+<tr>
+<td><code>format_to</code>、<code>format_to_n</code>、<code>formatted_size</code>、<code>print</code></td>
+<td><code>base.h:2795-2935</code></td>
+<td>第 10 章</td>
+</tr>
+</tbody>
+</table>
+<p><code>format.h</code> 与 <code>format-inl.h</code> 的常用位置：</p>
+<table>
+<thead>
+<tr>
+<th>主题</th>
+<th>位置</th>
+<th>正文</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>format_error</code></td>
+<td><code>format.h:953-958</code></td>
+<td>第 10 章</td>
+</tr>
+<tr>
+<td><code>fixed_string</code></td>
+<td><code>format.h:968-972</code></td>
+<td>第 6、31 章</td>
+</tr>
+<tr>
+<td><code>write_padded</code> / <code>fill</code></td>
+<td><code>format.h:1680-1723</code></td>
+<td>第 15 章</td>
+</tr>
+<tr>
+<td><code>write_char</code> / <code>write_int</code> / <code>write</code>（整数）</td>
+<td><code>format.h:1883-2182</code></td>
+<td>第 15 章</td>
+</tr>
+<tr>
+<td>窄/宽字符串 writer、显示宽度、转义</td>
+<td><code>format.h:2196-2330</code></td>
+<td>第 11、15 章</td>
+</tr>
+<tr>
+<td><code>format_float</code> / <code>format_hexfloat</code></td>
+<td><code>format.h:3071-3220</code></td>
+<td>第 16、26 章</td>
+</tr>
+<tr>
+<td>浮点 <code>write</code> 与最短路径</td>
+<td><code>format.h:3469-3588</code></td>
+<td>第 16 章</td>
+</tr>
+<tr>
+<td><code>default_arg_formatter</code> / <code>arg_formatter</code></td>
+<td><code>format.h:3684-3725</code></td>
+<td>第 14 章</td>
+</tr>
+<tr>
+<td><code>format_handler</code></td>
+<td><code>format.h:3790-3837</code></td>
+<td>第 14 章</td>
+</tr>
+<tr>
+<td><code>fmt::format</code> 定义与 <code>to_string</code></td>
+<td><code>format.h:4358-4405</code></td>
+<td>第 10 章</td>
+</tr>
+<tr>
+<td><code>format_hexfloat</code> 的 <code>0x</code> 前缀条件</td>
+<td><code>format.h:3133-3134</code></td>
+<td>第 11 章</td>
+</tr>
+<tr>
+<td><code>dragonbox::to_decimal</code></td>
+<td><code>format-inl.h:1273</code> 起</td>
+<td>第 16 章</td>
+</tr>
+<tr>
+<td><code>vformat</code> / <code>detail::vformat_to</code> 快速路径</td>
+<td><code>format-inl.h:1459-1474</code></td>
+<td>第 10、14 章</td>
+</tr>
+</tbody>
+</table>
+<p>其他扩展头：<code>compile.h</code> 的节点与 <code>FMT_COMPILE</code>（<code>compile.h:33-59,127-260,382-550</code>）；<code>ranges.h</code> 的 <code>range_format_kind</code>/<code>range_formatter</code>（<code>ranges.h:31,384-545,594-770</code>）；<code>args.h</code> 的动态仓库（<code>args.h:74-214</code>）；<code>chrono.h</code> 的 duration/time_point/日历 formatter；<code>std.h</code> 的标准库 formatter；<code>color.h</code> 的样式；<code>printf.h</code> 的 <code>%</code> 兼容层；<code>xchar.h</code> 的宽字符接口。</p>
+<h2 id="sec-F-2-heading"><span class="anchor-inline" id="sec-F-2"></span><span class="secnum">F.2</span>mini::fmt 的位置</h2>
+<p><code>code/mini-fmt/include/mini/fmt.hpp</code> 的最终长度约 1,700 行。按主题查找：</p>
+<table>
+<thead>
+<tr>
+<th>主题</th>
+<th>大致区域</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>format_error</code>、<code>report_error</code>、<code>fixed_string</code>、命名参数包装</td>
+<td>文件开头至 <code>arg_kind</code> 之前</td>
+</tr>
+<tr>
+<td><code>arg_kind</code>、<code>format_specs</code>、<code>kind_of</code>、<code>parse_context</code>、<code>format_context</code>、<code>formatter</code></td>
+<td>类型与规格定义</td>
+</tr>
+<tr>
+<td><code>arg_view</code>、<code>arg_store</code>、<code>make_args</code>、<code>dynamic_format_arg_store</code></td>
+<td>参数仓库</td>
+</tr>
+<tr>
+<td><code>parse_arg_id</code>、<code>parse_specs</code>、<code>type_allowed</code></td>
+<td>共享解析器</td>
+</tr>
+<tr>
+<td><code>compile_checker</code>、<code>validate_format_core</code>、<code>validate_format_string</code>、<code>basic_format_string</code></td>
+<td>编译期检查</td>
+</tr>
+<tr>
+<td><code>runtime_provider</code>、<code>format_integer</code>、<code>format_string_value</code>、<code>format_floating_impl</code>、<code>format_builtin</code>、<code>vformat_to</code></td>
+<td>运行期 writer 与处理器</td>
+</tr>
+<tr>
+<td><code>compiled_step</code>、<code>compiled_plan</code>、<code>build_plan</code>、<code>compiled_format</code>、<code>_mcf</code></td>
+<td>编译期计划</td>
+</tr>
+<tr>
+<td><code>format</code>、<code>format_to</code>、<code>vformat</code></td>
+<td>公开 API</td>
+</tr>
+</tbody>
+</table>
+<p>测试在 <code>code/mini-fmt/tests/</code>：<code>test_mini.cpp</code>（独立断言）、<code>differential.cpp</code>（对照 {fmt}）、<code>compile_fail/*.cpp</code>（必须失败）、<code>bench.cpp</code>（单机基准）。<code>code/mini-fmt/run_tests.sh</code> 串联前三类。<code>code/mini-fmt/README.md</code> 维护功能与限制清单。</p>
+<h2 id="sec-F-3-heading"><span class="anchor-inline" id="sec-F-3"></span><span class="secnum">F.3</span>官方文档与延伸阅读</h2>
+<p>以下入口适合在读完本书后继续查阅：</p>
+<ul>
+<li>{fmt} GitHub 仓库：<a href="https://github.com/fmtlib/fmt">https://github.com/fmtlib/fmt</a>（MIT 许可；版本标签与提交历史）。</li>
+<li>{fmt} 文档：<a href="https://fmt.dev">https://fmt.dev</a>，尤其是 Format String Syntax、API Reference、ChangeLog。
+在仓库内的对应文件是 <code>doc/syntax.md</code>、<code>doc/api.md</code>、<code>ChangeLog.md</code>。</li>
+<li>本书固定版本的 <code>README.md</code> 与 <code>doc/get-started.md</code> 提供构建与安装方式；<code>doc/api.md</code> 的 “Formatting User-Defined Types”“Compile-Time Checks”“Type Erasure” 是第 13、17 章的官方版本。</li>
+<li>C++ 标准库的 <code>std::format</code> / <code>std::print</code> 参考：<code>&lt;format&gt;</code>、<code>&lt;print&gt;</code>（C++20/23）；{fmt} 的 README 说明它实现了这些标准的先行版本。阅读标准措辞时注意与 {fmt} 12.2.1 的具体差异（例如插件式的 <code>formatter</code> 特化、<code>format_string</code>、locale/chrono 支持范围）。</li>
+<li>Dragonbox 算法：Jeon 的开源实现 <a href="https://github.com/jk-jeon/dragonbox">https://github.com/jk-jeon/dragonbox</a>；{fmt} 在 <code>format-inl.h</code> 中实现了供自己使用的版本。第 16 章只解释了目标与接入点，没有复述完整算法。</li>
+<li>本书的 HTML/PDF 管线：Paged.js <a href="https://pagedjs.org/">https://pagedjs.org/</a>、CSS Paged Media 规范、Chromium 的打印分页；作者自定义的版式源文件都在 <code>book/assets/</code> 与 <code>book/build.py</code>。</li>
+<li>字体：LXGW WenKai <a href="https://github.com/lxgw/LxgwWenKai">https://github.com/lxgw/LxgwWenKai</a>（SIL OFL 1.1）、JetBrains Mono <a href="https://www.jetbrains.com/lp/mono/">https://www.jetbrains.com/lp/mono/</a>（SIL OFL 1.1）。许可全文随项目保存，不依赖联网。</li>
+</ul>
+<h2 id="sec-F-4-heading"><span class="anchor-inline" id="sec-F-4"></span><span class="secnum">F.4</span>读源码的小建议</h2>
+<p>把 <code>git grep -n</code> 当作进入源码的第一工具：搜函数名找声明，搜 <code>FMT_ASSERT</code>/<code>report_error</code> 找错误条件，搜 <code>EXPECT_EQ</code> 找行为样本，搜 <code>FMT_ENABLE_IF</code> 看重载限制。</p>
+<p>遇到一个不认识的模板参数名时，不要停在 <code>template &lt;typename... T&gt;</code> 这一行；继续往上一层看调用点，通常参数包是实参类型的直接反映，名字本身只是占位符。</p>
+<p>读 {fmt} 12.2.1 时尤其注意 <code>&lt;fmt/core.h&gt;</code> 的变化与 <code>FMT_STRING</code> 的空操作语义，很多网上旧示例需要按新头文件边界重写。</p>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "app-f", "kind": "body", "start": 298};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

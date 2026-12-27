@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ch-11 · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter" data-chapter="ch-11" data-part="part-2"><span class="anchor" id="ch-11"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART II / CHAPTER 11</span></div><div class="chapter-number" aria-hidden="true">11</div><div class="chapter-heading"><div class="chapter-kicker">Chapter 11</div><h1 class="chapter-title"><span class="title-text">The Format String: A Small Language</span></h1><p class="chapter-deck">The syntax of replacement fields, the state machine for format specifiers, and the nested arguments behind width and precision.</p></div><div class="objectives"><div class="objectives-label">Chapter objectives <span>OBJECTIVES</span></div><ul><li>Master replacement fields, automatic and manual indexing, and the rules for named arguments</li><li>Work through fill, align, sign, #, 0, width, precision, L, and type one at a time</li><li>Read the implementation and error branches of parse_replacement_field and parse_format_specs</li></ul></div></header><div class="chapter-body"><p>Reading the format string as a language in its own right is the easiest step toward understanding {fmt}.</p>
+<p>It has no variable declarations and no control flow, and its vocabulary revolves around curly braces, a colon, and a handful of symbols; yet its syntax is enough to determine which argument is taken, which base or decimal form the value is printed in, how wide the field is, where characters are padded, and whether the locale is consulted.</p>
+<p>{fmt}'s parser, checker, and runtime handler all work around this one syntax.</p>
+<p>This chapter starts with the outermost replacement field and works inward layer by layer into the format specifier (format spec).</p>
+<p>After reading it, you should be able to break any format string without chrono or range extensions into a five-tuple: literal text, argument reference, alignment and fill, numeric semantics, and presentation type, and know which combinations are rejected at which step.</p>
+<h2 id="sec-11-1-heading"><span class="anchor-inline" id="sec-11-1"></span><span class="secnum">11.1</span>Syntax of a replacement field</h2>
+<p>The official syntax document gives the structure of a replacement field as follows:</p>
+<figure class="listing language-text"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 11-1</span><span class="listing-caption">Replacement fields and argument ids</span><span class="listing-file">fmt/doc/syntax.md</span></figcaption><pre tabindex="0"><code>replacement_field ::= "{" [arg_id] [":" format_spec] "}"</code></pre></div><pre class="listing-rest" tabindex="0"><code>arg_id            ::= integer | identifier
+integer           ::= digit+
+identifier        ::= id_start id_continue*
+id_start          ::= "a"..."z" | "A"..."Z" | "_"
+id_continue       ::= id_start | digit
+</code></pre></figure>
+<p>Square brackets denote optional parts. When the field is empty, <code>{}</code> takes the next argument in automatic order, and <code>{:&gt;8}</code> takes the next argument and uses right alignment with width 8.</p>
+<p><code>{0}</code> and <code>{name}</code> are explicit references: the former by zero-based position, the latter by name.</p>
+<p>A literal left brace is written <code>{{</code> and a literal right brace <code>}}</code>; they are <strong>two-character escape sequences</strong>, not nested fields.</p>
+<p><code>{{{0}}}</code> produces <code>{42}</code>: the first <code>{{</code> outputs a literal <code>{</code>, the middle <code>{0}</code> substitutes, and the final <code>}}</code> outputs a literal <code>}</code>.</p>
+<p>This compact notation is common when generating JSON or source text, and it is also easy to get wrong by dropping one brace.</p>
+<p>A replacement field ends at <code>}</code>, but braces may appear again inside a format specifier for dynamic width and precision:</p>
+<ul>
+<li><code>{:10}</code>: fixed width 10.</li>
+<li><code>{:{}}</code>: the width is given by the next argument, which also takes part in automatic numbering; so the first field after it uses the argument after that.</li>
+<li><code>{:{}d}</code>: dynamic width, decimal integer type.</li>
+<li><code>{0:{1}.{2}f}</code>: three arguments giving the value, width, and precision respectively.</li>
+</ul>
+<p>Nested fields can contain only an argument reference, not a full format specifier.</p>
+<p>The inner <code>{}</code> in <code>{:{}d}</code> parses only as a width, not as a “sub-format string” that could take <code>:.2f</code>.</p>
+<p>This keeps the grammar a simple LL(1) state machine rather than a recursive expression language.</p>
+<p>For what width and precision specifically mean for strings, see “Width, precision, and display width” later in this chapter.</p>
+<h2 id="sec-11-2-heading"><span class="anchor-inline" id="sec-11-2"></span><span class="secnum">11.2</span>Three ways to refer to arguments</h2>
+<p><strong>Automatic indexing</strong> is the most common form.</p>
+<p>The parser keeps a counter starting at 0; each replacement field with no argument reference takes the current value and increments it.</p>
+<p>The omitted argument reference in <code>{:{}}</code> also counts as an automatic field, so a <code>{}</code> used for width consumes a number.</p>
+<p>Manual indexing <code>{2}</code> takes the argument at that subscript directly.</p>
+<p>As discussed earlier, automatic and explicit numeric indexing cannot be mixed; <code>&quot;{} {0}&quot;</code> and <code>&quot;{0} {}&quot;</code> both report an error such as <code>cannot switch</code>.</p>
+<p>Leading zeros are not legal either: <code>{01}</code> is parsed as an invalid format string; only <code>{0}</code> means subscript 0.</p>
+<p><strong>Named references</strong> are supplied through <code>fmt::arg(&quot;name&quot;, value)</code> or <code>using namespace fmt::literals; &quot;name&quot;_a = value</code>.</p>
+<p><strong>Dynamic</strong> naming (<code>fmt::arg</code>) stores the name at runtime in a <code>named_arg</code> object; the name is a <code>const char*</code> and can come from a runtime string.</p>
+<p><strong>Static</strong> naming (<code>_a</code>) puts the name in a template argument of <code>static_named_arg</code>, so the type contains the name and the <code>format_string</code> checker can verify the spelling at compile time.</p>
+<p>Both kinds of named argument are placed first in the argument store; the next chapter unfolds the specific layout.</p>
+<p>Automatic fields and named fields can appear in the order “automatic first, named after”, for example <code>fmt::format(&quot;{} {name}&quot;, 42, fmt::arg(&quot;name&quot;, &quot;fmt&quot;))</code>.</p>
+<p>Once a named reference appears, the automatic numbering counter can no longer be used; if a <code>{}</code> appears after that, the runtime reports <code>cannot switch from manual to automatic argument indexing</code>.</p>
+<p>For format strings with purely dynamic names, the compile-time checker may skip the field as an unknown type because it does not know the name, so the error surfaces only at runtime.</p>
+<p>This is one concrete example of compile-time checking not being able to replace runtime checking.</p>
+<h2 id="sec-11-3-heading"><span class="anchor-inline" id="sec-11-3"></span><span class="secnum">11.3</span>Syntax and states of the format specifier</h2>
+<p>The general <code>format_spec</code> has the form:</p>
+<figure class="listing language-text"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 11-2</span><span class="listing-caption">The parts of a format specifier</span><span class="listing-file">fmt/doc/syntax.md</span></figcaption><pre tabindex="0"><code>format_spec ::= [[fill]align][sign]["#"]["0"][width]["." precision]["L"][type]</code></pre></div><pre class="listing-rest" tabindex="0"><code>fill        ::= a character other than "{" or "}"
+align       ::= "&lt;" | "&gt;" | "^"
+sign        ::= "+" | "-" | " "
+width       ::= integer | "{" [arg_id] "}"
+precision   ::= integer | "{" [arg_id] "}"
+type        ::= "a" | "A" | "b" | "B" | "c" | "d" | "e" | "E" | "f" | "F"
+              | "g" | "G" | "o" | "p" | "s" | "x" | "X" | "?"
+</code></pre></figure>
+<p>These optional parts are not arranged arbitrarily. <code>parse_format_specs</code> uses a variable <code>state</code> to record which section it is currently parsing, in this order:</p>
+<figure class="listing language-text"><figcaption class="listing-head"><span class="listing-label">Listing 11-3</span><span class="listing-caption">Parsing states can only move forward</span><span class="listing-file">fmt/base.h:1440</span></figcaption><pre tabindex="0"><code>enum class state { start, align, sign, hash, zero, width, precision, locale };
+</code></pre></figure>
+<p>Each time an option is read, <code>enter_state</code> requires the new state to be strictly later than the current state; otherwise it reports <code>invalid format specifier</code>.</p>
+<p>So <code>{:08x}</code> is valid, <code>{:x08}</code> is not (<code>x</code> has already ended the specifier, and the following characters are treated as extra text), <code>{:#08x}</code> is valid, <code>{:.2f}</code> is valid, and <code>{:f2}</code> is not.</p>
+<p>This constraint spares the parser from backtracking and avoids the same symbol being ambiguous in different positions.</p>
+<p><code>type</code> appears at the end; once it is read, the function returns immediately, and the characters after it must be <code>}</code>.</p>
+<p>Recognizing the first character involves a small trick.</p>
+<p><code>&lt;</code>, <code>&gt;</code>, and <code>^</code> appearing alone are alignment symbols; if some other character is immediately followed by one of these three, the former is the fill character and the latter is the alignment.</p>
+<p>So in <code>{:*&gt;8}</code> the <code>*</code> is fill and <code>&gt;</code> is right alignment; <code>{:*&lt;8}</code> and <code>{:*^8}</code> work the same way.</p>
+<p>If the character is not followed by an alignment symbol, it is parsed as an ordinary specifier, which in most cases leads to an error later or is interpreted as <code>type</code> (such as <code>x</code>).</p>
+<p>The fill may be the UTF-8 encoding of a Unicode code point; in the source, <code>code_point_length</code> counts how many bytes the current code point occupies, and <code>basic_specs::max_fill_size</code> is set to 4 code units, just enough for one UTF-8 code point.</p>
+<p><code>0</code> is numeric zero padding, not part of the width.</p>
+<p>It must appear after the sign and <code>#</code>, and before the width.</p>
+<p>When it is accepted, if there is no explicit alignment yet, the parser sets the alignment to <code>numeric</code> and the fill to <code>'0'</code>; if <code>&lt;</code>, <code>&gt;</code>, or <code>^</code> has already been written, the <code>0</code> is consumed but does not change the alignment.</p>
+<p>The source comment says this is for compatibility with <code>std::format</code> (<code>base.h:1515-1523</code>).</p>
+<p>The practical effect is that <code>{:05}</code> on <code>-42</code> gives <code>-0042</code>, with the sign before the zeros, while <code>{:&lt;05}</code> gives <code>-42  </code>: explicit left alignment overrides zero padding.</p>
+<h2 id="sec-11-4-heading"><span class="anchor-inline" id="sec-11-4"></span><span class="secnum">11.4</span>Alignment, sign, and alternate form</h2>
+<p>Alignment has three values with clear effects: <code>&lt;</code> places fill on the right of the value (left alignment), <code>&gt;</code> on the left (right alignment), and <code>^</code> divides it evenly between the two sides, with the extra character placed on the right when the total fill is odd.</p>
+<p>Numbers are right-aligned by default, while non-numeric values such as strings and characters are left-aligned by default.</p>
+<p>Width is a lower bound, not a truncation: when the value itself is longer than the width, it is written out as is; none of <code>&lt;</code>, <code>&gt;</code>, or <code>^</code> cuts off characters to make the width.</p>
+<p>The sign option controls the prefix on non-negative numbers.</p>
+<p><code>+</code> adds <code>+</code> before non-negative numbers, <code>-</code> is the default (only negative numbers get <code>-</code>), and a space puts a space before non-negative numbers so that columns of positive and negative numbers align visually.</p>
+<p>It is open only to signed integers and floating-point types: the parser's <code>sign</code> branch checks <code>sint_set | float_set</code>, and writing <code>{:+}</code> for an unsigned integer is rejected as an invalid specifier.</p>
+<p>For floating-point values, the minus sign of <code>-0.0</code> is preserved.</p>
+<p>The meaning of <code>#</code> varies by type:</p>
+<ul>
+<li>Integers: add <code>0b</code>/<code>0B</code>, <code>0</code>, or <code>0x</code>/<code>0X</code> before binary, octal, and hexadecimal digits. If an octal <code>0</code> already appears among the digits, it is not added again; the source makes a special check for this.</li>
+<li>Floating-point: force a decimal point; under <code>g</code>/<code>G</code>, also keep trailing zeros instead of trimming the end of the significant digits.</li>
+<li>Whether a zero in an integer itself counts as part of the prefix depends on the base in question; width and precision count the prefix toward the total width, so <code>{:#06x}</code> on 254 gives <code>0x00fe</code>.</li>
+</ul>
+<p><code>L</code> is the locale flag. It is valid only for arithmetic types: writing <code>{:L}</code> for a string or pointer is rejected at parse time.</p>
+<p>The grouping and decimal point are actually read only when you use <code>fmt::format(loc, &quot;{:L}&quot;, n)</code> or have the locale passed through the context; by default the default <code>std::locale</code> of <code>locale_ref</code> is used (the global locale at the time of the call).</p>
+<p>Most programs should keep the default “no locale” output; only user-facing numbers need an explicitly passed locale, and even then you should consider the portability of digit grouping.</p>
+<h2 id="sec-11-5-heading"><span class="anchor-inline" id="sec-11-5"></span><span class="secnum">11.5</span>Width, precision, and display width</h2>
+<p>The width field is a non-negative integer or a nested argument reference.</p>
+<p>A fixed number is read by <code>parse_nonnegative_int</code>; if the value read exceeds the range representable by <code>int</code>, it reports <code>number is too big</code>.</p>
+<p>A dynamic width records only the argument index or name during parsing; the actual value is read at runtime through <code>handle_dynamic_spec</code>.</p>
+<p>It requires the argument to be an integer; a negative number is treated as out of range (<code>~0ull</code>), so you cannot use a negative width to align in the other direction; an argument beyond the maximum <code>int</code> also reports <code>width/precision is out of range</code>.</p>
+<p>Precision begins with <code>.</code>, followed by digits or a nested argument, and is allowed only for floating-point numbers, strings, and C strings; the parser rejects precision on integers, characters, Booleans, and pointers.</p>
+<p>For <code>e/E/f/F/a/A</code>, precision is the number of digits after the decimal point; for <code>g/G</code>, it is the number of significant digits (6 when omitted); for <code>a/A</code>, it is the number of fractional hexadecimal digits, and omitting it gives the fewest digits that round-trip; for strings, precision limits how many display units are copied.</p>
+<p>Here you should go by the 12.2.1 code rather than the documentation alone: “precision of narrow-character strings truncates by estimated display width.” The <code>write</code> at <code>format.h:2196-2276</code> calls <code>display_width_of(cp)</code> for each code point: East Asian wide characters and some emoji usually count as 2 columns, ASCII counts as 1 column, and zero-width combining characters are counted separately.</p>
+<p>Once the precision limit is reached, a character is either written whole or not written at all; a multi-byte code point is never cut in half.</p>
+<p>Thus:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 11-4</span><span class="listing-caption">Width and precision count display columns (measured on 12.2.1)</span><span class="listing-file">unicode-width.cpp</span></figcaption><pre tabindex="0"><code><span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:6}"</span><span class="p">,</span><span class="w"> </span><span class="s">"中文"</span><span class="p">);</span><span class="w">      </span><span class="c1">// "中文  " (2 characters take 4 columns, plus 2 spaces)</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:.3}"</span><span class="p">,</span><span class="w"> </span><span class="s">"中文"</span><span class="p">);</span><span class="w">     </span><span class="c1">// "中" (the second character “文”, width 2, does not fit)</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:.4}"</span><span class="p">,</span><span class="w"> </span><span class="s">"🐱🐱🐱"</span><span class="p">);</span><span class="w">  </span><span class="c1">// "🐱🐱" (each emoji is estimated at 2 columns)</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:.4}"</span><span class="p">,</span><span class="w"> </span><span class="s">"中文ab"</span><span class="p">);</span><span class="w">   </span><span class="o">//</span><span class="w"> </span><span class="s">"中文"</span>
+</code></pre></figure>
+<p>The precision table in the official <code>syntax.md</code> still has old wording such as “code points”.</p>
+<p>The 12.0 changelog explicitly says “switched to using estimated display width in precision”, and the source supports that statement; this book goes with what the code does.</p>
+<p>The wide-character version of <code>write</code> (when <code>Char</code> is not <code>char</code>) still counts <code>Char</code> code units.</p>
+<p>That is a difference in the implementation; do not extrapolate directly across character widths from it.</p>
+<p><code>{:?}</code> is the debug representation. For a character, it adds single quotes and escapes it; for a string, it adds double quotes and turns tabs, newlines, quotation marks, backslashes, and so on into visible escapes; printable non-ASCII characters are kept as they are (for example <code>&quot;中文&quot;</code> still prints <code>&quot;中文&quot;</code>, not <code>&quot;\u4e2d...&quot;</code>), while invalid UTF-8 sequences or control characters are escaped in forms such as <code>\xNN</code>.</p>
+<p>Width and precision for <code>?</code> are likewise handled by display width, and the outer quotes also occupy width; the source has explicit counting for whether the opening and closing quotes are included in <code>display_width_limit</code>, so it is not a simple matter of adding 2 to the inner string's length.</p>
+<h2 id="sec-11-6-heading"><span class="anchor-inline" id="sec-11-6"></span><span class="secnum">11.6</span>The roles of presentation types</h2>
+<p>Type characters belong to different argument categories; the parser uses sets to check whether a combination is valid. The table below gives the common correspondences (omitting options such as <code>L</code> that only change numeric parsing):</p>
+<table>
+<thead>
+<tr>
+<th>Type character</th>
+<th>Applicable arguments</th>
+<th>Output meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>d</code></td>
+<td>Integers, characters, Booleans</td>
+<td>Decimal integer; characters by their code value</td>
+</tr>
+<tr>
+<td><code>b</code> / <code>B</code></td>
+<td>Integers, characters, Booleans</td>
+<td>Binary, with a lowercase/uppercase prefix</td>
+</tr>
+<tr>
+<td><code>o</code></td>
+<td>Integers, characters, Booleans</td>
+<td>Octal</td>
+</tr>
+<tr>
+<td><code>x</code> / <code>X</code></td>
+<td>Integers, characters, Booleans</td>
+<td>Hexadecimal, lowercase/uppercase</td>
+</tr>
+<tr>
+<td><code>c</code></td>
+<td>Integers (non-Boolean)</td>
+<td>Convert the value to a character</td>
+</tr>
+<tr>
+<td><code>s</code></td>
+<td>Strings, C strings, Booleans</td>
+<td>Text; a Boolean prints <code>true</code>/<code>false</code></td>
+</tr>
+<tr>
+<td><code>?</code></td>
+<td>Characters, strings, C strings</td>
+<td>Debug form, with quotes and escapes</td>
+</tr>
+<tr>
+<td><code>e/E</code>, <code>f/F</code></td>
+<td>Floating-point</td>
+<td>Scientific, fixed-point; the uppercase variants change the case of <code>e</code>/<code>inf</code>/<code>nan</code></td>
+</tr>
+<tr>
+<td><code>g/G</code></td>
+<td>Floating-point</td>
+<td>General form: chooses fixed or scientific by significant digits and removes unnecessary trailing zeros</td>
+</tr>
+<tr>
+<td><code>a/A</code></td>
+<td>Floating-point</td>
+<td>Hexadecimal significand and a <code>p</code> exponent</td>
+</tr>
+<tr>
+<td><code>p</code></td>
+<td><code>void*</code>, <code>const void*</code>, null pointers, C strings</td>
+<td>Pointer address, <code>0x</code> prefix</td>
+</tr>
+</tbody>
+</table>
+<p>With no explicit type, integers default to <code>d</code>, characters to <code>c</code>, floating-point to the “shortest round-trip representation”, strings to <code>s</code>, Booleans to <code>s</code>, and pointers to <code>p</code>.</p>
+<p>The shortest round-trip representation differs from <code>g</code>: <code>fmt::format(&quot;{}&quot;, 1.0)</code> outputs <code>1</code>, not a fixed <code>1.00000</code>; it guarantees that parsing the output back into the same floating-point type yields the same bit pattern.</p>
+<p><code>g</code> has a default precision of 6 and switches to scientific notation according to its rules: <code>fmt::format(&quot;{:g}&quot;, 1234567.0)</code> gives <code>1.23457e+06</code>, while <code>{}</code> gives <code>1234567</code>.</p>
+<p>There is one spot in hexadecimal floating-point where it is easy to follow the documentation and get it wrong.</p>
+<p>In 12.2.1, <code>format_hexfloat</code> always writes <code>0x</code> or <code>0X</code> first, then the significand and the <code>p</code> exponent; <code>#</code> only controls whether the decimal point is forced to appear (for example <code>{:#a}</code> on <code>1.0</code> gives <code>0x1.p+0</code>, while <code>{:a}</code> gives <code>0x1p+0</code>).</p>
+<p>The official syntax document's statement that <code>#</code> adds the <code>0x</code> prefix does not match the source on this point; a test written from that statement will get the opposite result.</p>
+<p>With <code>1.5</code> as the argument, both give <code>0x1.8p+0</code>, because the decimal point is already present.</p>
+<h2 id="sec-11-7-heading"><span class="anchor-inline" id="sec-11-7"></span><span class="secnum">11.7</span>Type checking in the parser</h2>
+<p>When parsing the specifier, <code>arg_type</code> comes from the mapped type of the argument before it enters formatting (integer, unsigned, floating-point, Boolean, character, string, C string, pointer, custom).</p>
+<p>Each presentation type carries a set of allowed types; <code>parse_presentation_type(pres_type, set)</code> checks <code>in(arg_type, set)</code>, and otherwise reports <code>invalid format specifier</code> during constant evaluation or at runtime.</p>
+<p>This is the direct reason why <code>fmt::format(&quot;{:d}&quot;, &quot;x&quot;)</code> and <code>fmt::format(&quot;{:s}&quot;, 42)</code> are caught at compile time.</p>
+<p>The parts of the specifier also depend on one another.</p>
+<p>When a character is printed in character form (type <code>none</code>, <code>c</code>, or <code>?</code>), <code>check_char_specs</code> rejects the sign, <code>#</code>, and numeric alignment; but when written as <code>{:#x}</code>, <code>{:#d}</code>, and so on, the character goes through as an integer and <code>#</code> is valid.</p>
+<p>Using <code>c</code> with a Boolean is explicitly rejected; <code>0</code>, <code>#</code>, and <code>L</code> are open only to arithmetic types; <code>?</code> is open to <code>char</code>, strings, and C strings.</p>
+<p>Some checks happen during specifier parsing, while others are deferred to the writer's handling of the specific value (for example, how to handle certain combinations when <code>nan</code>/<code>inf</code> do not accept <code>#</code>).</p>
+<p>The earlier an error is rejected, the closer its diagnostic is to the call site; but the parser does not know the value of the argument and can only judge at the type level.</p>
+<p><code>parse_format_specs</code> returns the position where the specifier ended, usually pointing at <code>}</code>.</p>
+<p><code>format_handler</code> then checks that what is there really is <code>}</code>, and otherwise reports <code>unknown format specifier</code>.</p>
+<p><code>parse_format_specs</code> itself is shared between runtime and compile time, with exactly the same type sets and state order; the difference is that at runtime it first resolves the dynamic width and precision into values, while at compile time it only checks whether their arguments are integers.</p>
+<aside class="callout callout-source"><div class="callout-head"><span class="callout-kind">source<span class="callout-dot">·</span>Source reference</span><span class="callout-title">Source entry points for this chapter
+<code>base.h:1320-1578</code>: <code>parse_arg_id</code>, <code>parse_dynamic_spec</code>, <code>parse_format_specs</code>; <code>base.h:1590-1640</code>: scanning replacement fields; <code>format.h:2196-2310</code>: the string writer and display width; <code>format.h:3071-3155</code>: hexfloat. On the runtime output side, <code>format_handler</code> is at <code>format.h:3790-3837</code>.</span></div><div class="callout-body"></div></aside>
+<h2 id="sec-11-u8-heading" class="unnumbered"><span class="anchor-inline" id="sec-11-u8"></span>Summary</h2>
+<p>Format-string syntax has two layers, the replacement field and the specifier: the former answers “which argument”, and the latter answers “what it looks like when written”.</p>
+<p>The parser handles fill, alignment, sign, <code>#</code>, <code>0</code>, width, precision, locale, and type in a strictly increasing state order, and at each step checks validity against the argument's mapped category; dynamic width and precision embed an argument reference in the specifier, and automatic indexing counts it as well.</p>
+<p>Width is a lower bound; precision truncates narrow-character strings by estimated display width; the type rules for floating-point and integers each have their details.</p>
+<p>Once you have these rules down, reading the runtime flow of <code>format_handler</code> is just watching it carry out these decisions.</p>
+<h2 id="sec-11-u9-heading" class="unnumbered"><span class="anchor-inline" id="sec-11-u9"></span>Exercises</h2>
+<ol>
+<li>Without running the code, first write down the results of <code>fmt::format(&quot;{:*^8}&quot;, &quot;fmt&quot;)</code>, <code>fmt::format(&quot;{:0&gt;5}&quot;, -42)</code>, <code>fmt::format(&quot;{:#06x}&quot;, 254)</code>, and <code>fmt::format(&quot;{:&lt;05}&quot;, -42)</code>, then compile and verify. Which one involves the rule that zero padding is ignored?</li>
+<li>Explain why <code>fmt::format(&quot;{:{}d}&quot;, 42)</code> can still be followed by another <code>{}</code>, and which argument the second <code>{}</code> takes. After counting the width's own number, write out the complete indices.</li>
+<li>Use <code>fmt::format</code> to test the output of <code>&quot;{:.4}&quot;</code> on <code>&quot;a中b文&quot;</code>, and explain why the output is not 4 code points, nor necessarily 4 bytes.</li>
+<li>Look at <code>format.h:3071-3155</code> and explain why the outputs of <code>{:#a}</code> and <code>{:a}</code> differ for <code>1.0</code>, <code>1.5</code>, and <code>0.0</code>. Which sentence in the official syntax documentation does not match the source?</li>
+<li>Write a function that uses <code>fmt::formatted_size</code> to determine the output length of a string at width <code>w</code> and precision <code>p</code>, without actually keeping the output. For strings containing emoji and combining characters, what is the relationship between <code>formatted_size</code> and <code>std::string::size()</code>?</li>
+</ol>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "ch-11", "kind": "body", "start": 123};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>

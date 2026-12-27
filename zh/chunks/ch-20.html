@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN" data-paged="pending">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ch-20 · {fmt} Explained</title>
+<link rel="stylesheet" href="assets/css/book.css">
+</head>
+<body>
+<article class="chapter" data-chapter="ch-20" data-part="part-2"><span class="anchor" id="ch-20"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART II / CHAPTER 20</span></div><div class="chapter-number" aria-hidden="true">20</div><div class="chapter-heading"><div class="chapter-kicker">第 20 章</div><h1 class="chapter-title"><span class="title-text">编译期格式化与工程权衡</span></h1><p class="chapter-deck">FMT_COMPILE 把格式串编译成节点树；速度、二进制体积与编译时间如何权衡。</p></div><div class="objectives"><div class="objectives-label">本章目标 <span>OBJECTIVES</span></div><ul><li>区分 FMT_STRING 的“编译期检查”与 FMT_COMPILE 的“编译期解析并固化节点”</li><li>读懂 compile.h 的 text、field、spec_field、concat 与 constexpr 编译流程</li><li>把编译期格式化放回构建系统中，理解头文件模式、共享库、模块、体积选项和升级影响</li></ul></div></header><div class="chapter-body"><p>到第 19 章为止，普通 <code>fmt::format</code> 的路径已经走完：编译期检查一遍格式串，运行时再解析一遍，然后写出。<code>FMT_STRING</code> 在 12.2.1 的 <code>consteval</code> 路径里只是恒等宏；历史上它用于开启编译期检查。<code>FMT_COMPILE</code> 则把解析提前，把结果固化成一组带类型的节点。调用者仍然写 <code>fmt::format(FMT_COMPILE(&quot;...&quot;), args...)</code>，但运行时不再扫描那段格式文本。</p>
+<p>这一章读 <code>compile.h</code>：宏怎样区分编译期与运行期，节点树怎样在编译期构造，<code>spec_field</code> 怎样保存已经解析的 <code>formatter</code>，以及这套机制在速度、编译时间与二进制体积之间换来了什么。最后把它放回构建系统：头文件模式、编译库、模块、裁剪选项，以及升级到 12.x 时容易踩的接口变化。</p>
+<h2 id="sec-20-1-heading"><span class="anchor-inline" id="sec-20-1"></span><span class="secnum">20.1</span>FMT_COMPILE 的入口</h2>
+<p>宏的定义（<code>compile.h:33-40</code>）本身很薄：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 20-1</span><span class="listing-caption">编译期字符串的两种兜底</span><span class="listing-file">fmt/compile.h</span></figcaption><pre tabindex="0"><code><span class="cp">#if defined(__cpp_if_constexpr) &amp;&amp; defined(__cpp_return_type_deduction)</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="cp">#  define FMT_COMPILE(s) FMT_STRING_IMPL(s, fmt::compiled_string)</span>
+<span class="cp">#else</span>
+<span class="cp">#  define FMT_COMPILE(s) FMT_STRING(s)</span>
+<span class="cp">#endif</span>
+</code></pre></figure>
+<p>在支持的编译器上，它把 <code>s</code> 放进 <code>FMT_STRING_IMPL</code>，但基类换成 <code>fmt::compiled_string</code>，得到一个继承自它的局部类型。<code>is_compiled_string&lt;S&gt;</code> 检查这个继承关系。<code>fmt::format</code> 与 <code>format_to</code> 有接收 <code>is_compiled_string&lt;S&gt;</code> 的重载，会走编译期分支；在旧编译器上它退化成普通 <code>FMT_STRING</code>，不会产生节点。官方文档把这一特性标为 experimental 已久，但 12.x 的实现已经作为稳定路径使用。</p>
+<p>利用 C++20 类 NTTP，<code>using namespace fmt::literals; &quot;{}&quot;_cf</code> 可以更直接地产生一个编译期字符串（<code>compile.h:55-59</code>）。<code>_cf</code> 的模板参数是 <code>detail::fixed_string</code>，它把字符串字面量变成类型，再调用 <code>FMT_COMPILE(Str.data)</code>；没有这个字面量时，也可用宏版本。两者的效果相同，选用取决于你希望字面量写起来更像一个标记还是宏调用。</p>
+<p><code>fmt::format</code> 的编译期重载（<code>compile.h:490-521</code>）先处理一个特例：如果格式串正好是 <code>&quot;{}&quot;</code>，直接 <code>fmt::to_string(first)</code>（命名参数则取 <code>.value</code>），连节点树都不构造。这是 <code>FMT_COMPILE(&quot;{}&quot;)</code> 的最短路径，也是基准里“格式一个整数/浮点到一个栈缓冲区”常见的热点。其他格式串进入 <code>detail::compile&lt;T...&gt;(S())</code>。</p>
+<p><code>detail::compile</code> 是一个 <code>constexpr</code> 函数。它把字符串视图包成 <code>compile_format_string</code> 的类型列表，扫描格式串，返回一个类型可能是 <code>unknown_format</code> 的节点树。</p>
+<p><code>compile_format_string</code> 的返回值在 <code>if constexpr</code> 中检查：如果 <code>unknown_format</code>，说明有它不能静态处理的部分（例如动态命名参数带非空说明符），就 <code>fmt::format</code> 回退到运行期；否则返回 <code>fmt::format(compiled, args...)</code>，调用节点树的 <code>format</code>。</p>
+<p>回退保留了功能，牺牲了“完全消除解析”的承诺。</p>
+<p>如果 <code>S</code> 来自运行期变量则不能走这里：<code>is_compiled_string</code> 只对类型成立，运行期没有这样的类型路径。想要“运行期格式串 + 编译期优化”，没有通用办法；格式串必须可被编译器看见。</p>
+<h2 id="sec-20-2-heading"><span class="anchor-inline" id="sec-20-2"></span><span class="secnum">20.2</span>节点是什么</h2>
+<p><code>compile.h</code> 里的节点都是小结构体，带一个 <code>char_type</code> 别名、一个 <code>format(OutputIt, const Args&amp;...)</code> 成员函数。主要节点如下：</p>
+<table>
+<thead>
+<tr>
+<th>节点</th>
+<th>含义</th>
+<th>运行时行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>text&lt;Char&gt;</code></td>
+<td>一段字面量</td>
+<td>调用 <code>write&lt;Char&gt;(out, data)</code> 拷贝字符串视图</td>
+</tr>
+<tr>
+<td><code>code_unit&lt;Char&gt;</code></td>
+<td>单字符字面量</td>
+<td><code>*out++ = value</code></td>
+</tr>
+<tr>
+<td><code>field&lt;Char,V,N&gt;</code></td>
+<td>无说明符的 <code>{N}</code></td>
+<td>用 <code>detail::get&lt;N&gt;</code> 取第 N 个实参，以默认格式写出</td>
+</tr>
+<tr>
+<td><code>runtime_named_field&lt;Char&gt;</code></td>
+<td>运行期命名引用、无说明符</td>
+<td>在实参中按名字查找，找不到就抛错</td>
+</tr>
+<tr>
+<td><code>spec_field&lt;Char,V,N&gt;</code></td>
+<td>带说明符的 <code>{N:...}</code></td>
+<td>调用编译期已构造好的 <code>formatter&lt;V,Char&gt;</code></td>
+</tr>
+<tr>
+<td><code>concat&lt;L,R&gt;</code></td>
+<td>两个节点串接</td>
+<td>先 <code>lhs.format</code> 再 <code>rhs.format</code></td>
+</tr>
+<tr>
+<td><code>unknown_format</code></td>
+<td>不能静态解析</td>
+<td>触发回退到运行期 <code>fmt::format</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>text</code>、<code>code_unit</code>、<code>field</code> 等都有 <code>is_compiled_format&lt;T&gt;</code> 特化为 <code>true_type</code>，<code>format</code> 的编译期重载根据这个 trait 选择。<code>concat</code> 是二叉的；一个长格式串会变成一条由 <code>concat</code> 串起来的节点链。每个节点知道类型 <code>Char</code>，知道第 N 个参数是什么类型（在 <code>V</code> 与 <code>N</code> 中），因此 <code>format</code> 可以按值、按引用地把实参传进去，不需要运行期的描述符或标签。</p>
+<p><code>compile_format_string</code> 的递归是模板的、在编译期展开的。它从 <code>POS</code> 开始看当前字符：</p>
+<ul>
+<li>如果不是 <code>{</code>/<code>}</code>，找到下一个花括号，生成 <code>text</code>（长度大于 1）或 <code>code_unit</code>（单个字符），再用 <code>parse_tail</code> 把剩余部分拼成 <code>concat</code>。</li>
+<li>遇到 <code>{{</code> 或 <code>}}</code>，生成对应的单个字符，再递归。</li>
+<li>遇到 <code>{</code> 后，解析参数 id：自动/数字/名字。自动与手动编号的互斥规则在 <code>compile.h</code> 里也用 <code>static_assert</code>/<code>static_cast</code> 在编译期检查，规则与运行时相同。</li>
+<li>参数 id 对应到类型列表里的第 N 个类型（<code>get_type&lt;N, Args&gt;</code>）。若后面紧跟 <code>}</code>，生成 <code>field&lt;Char, V, N&gt;</code>；若有 <code>:</code>，调用 <code>parse_specs&lt;V, Char&gt;</code> 在编译时构造一个 <code>formatter&lt;V,Char&gt;</code> 并调用它的 <code>parse</code>，把结果存进 <code>spec_field</code>。</li>
+<li>命名参数若能在类型列表里匹配到静态名字，就按对应下标处理；匹配不到且没有说明符时，生成 <code>runtime_named_field</code>；匹配不到且有说明符时，类型未知，返回 <code>unknown_format</code>，让外层回退到运行期。</li>
+</ul>
+<p><code>parse_specs</code> 的上下文是 <code>compile_parse_context&lt;Char&gt;</code>，<code>num_args</code> 给的是 <code>max_value&lt;int&gt;()</code>、类型表为空（<code>compile.h:298-309</code>）。它只做语法解析并保存到 formatter；因为参数类型已被 <code>V</code> 固定，规格检查仍由 <code>formatter&lt;V&gt;::parse</code> 完成。<code>spec_field</code> 保存的 formatter 是一个真正构造出来的成员对象，不再是运行时每次临时构造的局部变量。</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 20-2</span><span class="listing-caption">spec_field 的格式调用</span><span class="listing-file">fmt/compile.h:224-236（简化）</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">Char</span><span class="p">,</span><span class="w"> </span><span class="k">typename</span><span class="w"> </span><span class="nc">V</span><span class="p">,</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">N</span><span class="o">&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="k">struct</span><span class="w"> </span><span class="nc">spec_field</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">formatter</span><span class="o">&lt;</span><span class="n">V</span><span class="p">,</span><span class="w"> </span><span class="n">Char</span><span class="o">&gt;</span><span class="w"> </span><span class="n">fmt</span><span class="p">;</span>
+<span class="w">  </span><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">OutputIt</span><span class="p">,</span><span class="w"> </span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span>
+<span class="w">  </span><span class="k">constexpr</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">format</span><span class="p">(</span><span class="n">OutputIt</span><span class="w"> </span><span class="n">out</span><span class="p">,</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">T</span><span class="o">&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">args</span><span class="p">)</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">OutputIt</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">const</span><span class="w"> </span><span class="k">auto</span><span class="o">&amp;</span><span class="w"> </span><span class="n">vargs</span><span class="w"> </span><span class="o">=</span>
+<span class="w">        </span><span class="n">fmt</span><span class="o">::</span><span class="n">make_format_args</span><span class="o">&lt;</span><span class="n">basic_format_context</span><span class="o">&lt;</span><span class="n">OutputIt</span><span class="p">,</span><span class="w"> </span><span class="n">Char</span><span class="o">&gt;&gt;</span><span class="p">(</span><span class="n">args</span><span class="p">...);</span>
+<span class="w">    </span><span class="n">basic_format_context</span><span class="o">&lt;</span><span class="n">OutputIt</span><span class="p">,</span><span class="w"> </span><span class="n">Char</span><span class="o">&gt;</span><span class="w"> </span><span class="n">ctx</span><span class="p">(</span><span class="n">out</span><span class="p">,</span><span class="w"> </span><span class="n">vargs</span><span class="p">);</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="n">fmt</span><span class="p">.</span><span class="n">format</span><span class="p">(</span><span class="n">get_arg_checked</span><span class="o">&lt;</span><span class="n">V</span><span class="p">,</span><span class="w"> </span><span class="n">N</span><span class="o">&gt;</span><span class="p">(</span><span class="n">args</span><span class="p">...),</span><span class="w"> </span><span class="n">ctx</span><span class="p">);</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">};</span>
+</code></pre></figure>
+<p>注意它仍然会构造一个 <code>format_args</code> 上下文——因为某些 formatter 的 <code>format</code> 可能需要访问其它参数（例如动态宽度/精度通过 context 取参），而这个上下文只是栈上的引用视图；<code>get_arg_checked</code> 从变参包中取出第 N 个值，检查它不是命名参数后直接传给 <code>fmt.format</code>。</p>
+<p>解析已经省掉了，但参数访问并不是零成本：它仍要按模板实例化取第 N 个引用。对无说明符的 <code>field</code>，<code>format</code> 直接 <code>write&lt;Char&gt;(out, arg)</code>；对字符串类型，它会转成 <code>string_view</code> 再拷贝或写入，因此比运行时描述符路径短得多。</p>
+<h2 id="sec-20-3-heading"><span class="anchor-inline" id="sec-20-3"></span><span class="secnum">20.3</span>编译期代码能快多少</h2>
+<p>12.0.0 的变更记录给出过一项对比：把一个 <code>double</code> 用 <code>FMT_COMPILE</code> 格式化到栈分配的缓冲区中，12.0 比 11.2 快 60% 以上（dtoa 基准，Apple M1 Pro、Clang 17）。</p>
+<p>这个数字混合了多个变化：12.0 对浮点默认格式化的优化、Dragonbox 完整缓存、编译期节点省掉运行期解析。</p>
+<p>它不是“<code>FMT_COMPILE</code> 单独带来 60%”的因果证明。要测量自己的场景，需要在同一编译器、同一标志、同一输出缓冲、同一数据分布下，分别跑运行期 <code>fmt::format(&quot;{}&quot;, x)</code>、<code>fmt::format(fmt::runtime(&quot;{}&quot;), x)</code> 与 <code>fmt::format(FMT_COMPILE(&quot;{}&quot;), x)</code>；项目自己的基准比引用来的数字更有意义。</p>
+<p>编译期路径省掉的是扫描器与通用说明符解析：普通 <code>fmt::format</code> 在运行时需要解析 <code>fmt</code> 指针所指的文本、查找参数下标、构造 <code>dynamic_format_specs</code>、检查类型集合、处理动态宽度；<code>FMT_COMPILE</code> 把这些结果固化在节点与 formatter 成员中。</p>
+<p>它省不掉 writer 的数字转换与输出缓冲，也省不掉 <code>format_context</code> 的构造。</p>
+<p>因此 <code>FMT_COMPILE(&quot;{}&quot;)</code> 的特例（直接 <code>to_string</code>）只是最简单的情况，<code>FMT_COMPILE(&quot;{:08.2f}&quot;)</code> 仍然要跑浮点 writer 的舍入与填充，只是不需要解析 <code>08.2f</code> 的字符串。</p>
+<p><code>FMT_STATIC_FORMAT(&quot;{}&quot;, 42)</code> 更进一步：<code>formatted_size</code> 在编译期算出结果所需长度，<code>static_format_result&lt;N&gt;</code> 在构造时把结果写进一个固定大小的字符数组，<code>str()</code>/<code>c_str()</code> 直接访问它。</p>
+<p>对完全由常量构成的输出，这是真正的“编译期字符串”，在编译期求值时生成的机器码里可以只剩静态数据。</p>
+<p>它的参数必须全是常量表达式；<code>FMT_STATIC_FORMAT</code> 的结果是 <code>static_format_result&lt;N&gt;</code> 对象，适合嵌入内联常量或模板参数，不适合动态输入。</p>
+<p>12.0 的变更记录给出的汇编示例把它压成一条 <code>.asciiz &quot;42&quot;</code>，这是目标而不是保证——是否能在常量求值里完成取决于编译器与 <code>std::string</code> 的 constexpr 支持。</p>
+<h2 id="sec-20-4-heading"><span class="anchor-inline" id="sec-20-4"></span><span class="secnum">20.4</span>什么情况下无法编译期化</h2>
+<p><code>FMT_COMPILE</code> 不是“任何格式串都能变快”的万能前缀。以下情况会让它回退或保持运行期开销：</p>
+<ul>
+<li>格式串通过运行期变量传入，类型上没有 <code>is_compiled_string</code>。</li>
+<li>命名参数由 <code>fmt::arg</code> 提供且带有非空格式说明符。检查时类型表里没有静态名字；<code>compile_format_string</code> 对未知的命名引用直接返回 <code>unknown_format</code>，即使运行期能找到它。</li>
+<li>自定义 <code>formatter::parse</code> 不是 <code>constexpr</code>，或依赖运行期状态。编译期构造 <code>formatter</code> 并调用 <code>parse</code> 会失败；这种类型不能用于 <code>FMT_COMPILE</code> 的该字段。</li>
+<li>过深的嵌套与非常多的字段会加大模板递归深度与编译时间；{fmt} 没有把任意长度的输入都当作可无限展开的模板。</li>
+<li>动态宽度/精度在编译期可以解析为参数引用，但实际取值仍是运行期的事；节点保存的是引用与索引，运行时仍会 <code>ctx.arg(...)</code>。</li>
+</ul>
+<p>编译期格式化的一个隐性成本是<strong>二进制体积</strong>。每个不同的格式串产生一组节点类型与 <code>format</code> 实例化；字段的 <code>formatter</code> 状态、字符串字面量的地址与长度、每个 <code>concat</code> 的模板实例都会落到代码里。</p>
+<p>短格式串多、调用点分散的项目可能看到 <code>.text</code> 明显增长；把共用格式串集中到一个函数里，或者只对热路径使用 <code>FMT_COMPILE</code>，比全局铺开更划算。</p>
+<p><code>format_to</code> 返回迭代器的不同输出类型还会让每个 <code>OutputIt</code> 组合产生新实例；把输出端固定为 <code>memory_buffer</code> 或 <code>std::string</code> 的 back inserter 可以减少组合。</p>
+<p>编译时间也会上涨：每次调用 <code>FMT_COMPILE</code> 都要实例化 <code>compile_format_string</code> 的递归与 <code>parse_specs</code>，编译器还要对节点树做内联优化。一个大型项目全面启用之后，可能从“构建时间可接受”变成“不得不拆分模板实例”，这与浮点或字面量解析的运行期优化是两种成本。把这个选择交给每个调用点，而不是强制全局开启，是 {fmt} 的 API 设计里比较克制的一点。</p>
+<h2 id="sec-20-5-heading"><span class="anchor-inline" id="sec-20-5"></span><span class="secnum">20.5</span>放回工程：构建模式与体积选项</h2>
+<p>第 9 章已经说明了 <code>fmt::fmt</code> 与 <code>fmt::fmt-header-only</code> 两条路径。编译期格式化会放大二者的差别：头文件模式让每个翻译单元都实例化所有节点与 writer，生成时间更长；编译库模式可以把常用的非模板部分（例如 <code>vformat</code>、locale、浮点通用路径）预先实例化到库中，但节点与 formatter 仍按调用点实例化。CMake 的 <code>FMT_MODULE</code> 与 <code>fmt::fmt-module</code> 为 C++20 模块提供了一条减少重复解析与头文件展开的路线，不过模块构建要求编译器与构建系统的支持，不能在不检查的情况下假定它可用。</p>
+<p>体积敏感的配置包括：</p>
+<ul>
+<li><code>FMT_OPTIMIZE_SIZE=1</code>：关闭 locale 支持并做一轮体积优化；<code>=2</code> 进一步关闭部分 Unicode 特性与命名参数，并做更激进的优化。源码在 <code>base.h</code> 与各头文件里根据它改变分支，读某个特性是否可用时要在对应版本里搜索宏，不要只凭旧文档。</li>
+<li><code>FMT_BUILTIN_TYPES=0</code>：只保留 <code>int</code> 作为内置类型，其它算术类型走扩展 API。这能减少库为每个整型/浮点实例化的 writer 数量，但每次格式化多了间接调用，性能需要重新测。</li>
+<li><code>FMT_USE_LOCALE=0</code>：关掉 locale 支持的实现与类型。使用 <code>L</code> 的格式串仍可能被解析（取决于源码分支），但不会得到分组，或者根本不可用；需要按版本核对。</li>
+<li><code>FMT_USE_FULL_CACHE_DRAGONBOX=0</code>：以较小的静态查表换回一些浮点速度，前面已经讨论过。</li>
+<li>关闭异常（<code>FMT_USE_EXCEPTIONS=0</code> 或编译器 <code>-fno-exceptions</code>）：减少 unwind 相关代码与异常路径，但运行期错误会终止程序。</li>
+</ul>
+<p>这些选项之间不是完全独立的。<code>FMT_OPTIMIZE_SIZE</code> 会改变 locale 的默认开关，locale 又会影响浮点与整数的分组路径；关掉异常会改变 <code>FMT_THROW</code> 的展开，进而影响代码体积；<code>FMT_BUILTIN_TYPES=0</code> 与 <code>FMT_COMPILE</code> 的节点类型也会相互影响（节点里的 <code>field</code> 走自定义 handle 还是直接 writer）。要得到可信的体积数据，必须在目标项目上分别构建并测量，而不是把选项当作可叠加的“省体积开关”。</p>
+<h2 id="sec-20-6-heading"><span class="anchor-inline" id="sec-20-6"></span><span class="secnum">20.6</span>12.x 的接口变化与迁移提醒</h2>
+<p>如果把旧项目升到 12.2.1，有几条变化比编译期格式化的取舍更容易造成“突然编不过”：</p>
+<ol>
+<li><code>&lt;fmt/core.h&gt;</code> 不再默认提供 <code>&lt;fmt/format.h&gt;</code> 的全部内容，而是等价于 <code>&lt;fmt/base.h&gt;</code>。需要 <code>fmt::format</code> 就包含 <code>&lt;fmt/format.h&gt;</code>，需要轻量 base API 就用 <code>&lt;fmt/base.h&gt;</code>。想恢复旧行为可定义 <code>FMT_DEPRECATED_HEAVY_CORE</code>，但这是暂时兼容，不是长期方案。</li>
+<li><code>FMT_STRING</code> 在 <code>FMT_USE_CONSTEVAL</code> 可用时变成空操作。旧代码里把它当作必须的检查开关，现在检查主要靠 <code>fstring</code> 的 <code>consteval</code> 构造；直接传运行期 <code>const char*</code> 仍然不行，需要 <code>fmt::runtime</code>。</li>
+<li><code>fmt::format_string</code> 到 <code>string_view</code> 的隐式转换被弃用，使用 <code>.get()</code> 获取底层视图；<code>fmt::format_string</code> 作为参数类型的代码通常不用改，内部传递时要检查。</li>
+<li>12.2.0 移除了 <code>fmt::say</code>，弃用了 <code>std::initializer_list</code> 的 <code>fmt::join</code> 与数组版 <code>vformat_to</code>；12.0 还移除了 <code>has_formatter</code> 等一批旧 API。迁移前查 12.0 与 12.2.0 的 ChangeLog 的 “Removed/Deprecated” 段落。</li>
+<li>自定义 formatter 的 <code>parse</code> 如果之前没有 <code>constexpr</code>，升级后可能会在字面量格式串检查处失败；这不是改名，而是检查机制继续收紧暴露出来的问题。</li>
+</ol>
+<p>这些变化与编译期格式化相互牵连：更广泛的 <code>consteval</code> 支持让默认路径的检查更强，也让需要运行期灵活性的代码必须显式写 <code>runtime()</code>；头文件拆分让“到底包含了什么”更清楚，却打破了靠 <code>&lt;fmt/core.h&gt;</code> 间接获得 format API 的旧习惯。升级时不要只修报错，还要确认每个运行期格式串入口都能捕获 <code>fmt::format_error</code>，并给热路径与冷路径分别选择 <code>format</code>、<code>runtime</code> 或 <code>FMT_COMPILE</code>。</p>
+<h2 id="sec-20-u7-heading" class="unnumbered"><span class="anchor-inline" id="sec-20-u7"></span>本章小结</h2>
+<p><code>FMT_COMPILE</code> 把字面量格式串在编译期解析成节点树：<code>text</code>、<code>code_unit</code>、<code>field</code>、<code>runtime_named_field</code>、<code>spec_field</code> 与 <code>concat</code>，其中带规格的字段把已解析的 <code>formatter</code> 直接存进对象。</p>
+<p>它省掉了运行时扫描与说明符解析，但既不消除 writer，也不适用于所有运行期名字与不可 constexpr 的自定义 parse；不能静态处理的部分会回退到 <code>fmt::format</code>。</p>
+<p><code>FMT_STATIC_FORMAT</code> 在完全常量输入上进一步生成定长静态结果。启用它要在速度、编译时间与二进制体积之间按调用点做决定；12.x 的头文件边界、<code>FMT_STRING</code>、弃用接口与体积选项都需要在升级时重新核对。</p>
+<h2 id="sec-20-u8-heading" class="unnumbered"><span class="anchor-inline" id="sec-20-u8"></span>思考与练习</h2>
+<ol>
+<li>分别用 <code>fmt::format(&quot;{}&quot;, x)</code>、<code>fmt::format(fmt::runtime(&quot;{}&quot;), x)</code> 与 <code>fmt::format(FMT_COMPILE(&quot;{}&quot;), x)</code> 写三个循环，x 取 1000 个随机 <code>double</code>，输出到一个预分配的 <code>memory_buffer</code>。在 <code>-O2</code> 下比较时间与可执行文件大小，说明哪些差异来自解析、哪些来自浮点 writer。</li>
+<li>用 <code>FMT_COMPILE(&quot;{name:&gt;{width}}&quot;)</code> 搭配 <code>fmt::arg</code> 调用。观察编译期生成的类型或调试信息，解释它为什么回退到运行期。把名字改成 <code>&quot;name&quot;_a</code> 与 <code>&quot;width&quot;_a</code>，再试一次。注意 12.2.1 中 <code>&quot;name&quot;_a</code> 加自动嵌套宽度 <code>{width}</code> 会得到 <code>cannot switch from manual to automatic argument indexing</code> 的编译错误；<code>{name}</code>、<code>{name:&gt;8}</code> 与位置式 <code>{0:&gt;{1}}</code> 可以编译。</li>
+<li>写一个 <code>parse</code> 非 <code>constexpr</code> 的自定义 formatter，分别以 <code>FMT_COMPILE(&quot;{}&quot;)</code>、<code>fmt::format(&quot;{}&quot;, v)</code> 与 <code>fmt::format(fmt::runtime(&quot;{}&quot;), v)</code> 调用。哪些能编译？错误发生在哪一层？</li>
+<li>对 <code>FMT_STATIC_FORMAT(&quot;{}&quot;, 42)</code> 的结果调用 <code>str()</code> 与 <code>c_str()</code>，用 <code>decltype</code> 或 <code>static_assert</code> 检查它的大小与存储；再把参数改成运行期变量，观察编译错误。</li>
+<li>选择一个生产型的小项目，统计它包含 <code>&lt;fmt/format.h&gt;</code> 的翻译单元数与使用 <code>FMT_COMPILE</code> 的调用点数。把后者集中到少数非模板函数里，再更新 &lt;fmt/core.h&gt; 的包含并编译，记录错误数量与构建时间的变化。没有这样的项目时，构造一个包含 20 个格式串的小程序来模拟。</li>
+</ol>
+</div></article>
+<script>
+window.__bookErrors = [];
+window.addEventListener('error', function (e) { window.__bookErrors.push(String(e.message || e.error || e)); });
+window.addEventListener('unhandledrejection', function (e) { window.__bookErrors.push('rejection: ' + String(e.reason)); });
+window.__BOOK_CHUNK__ = {"id": "ch-20", "kind": "body", "start": 173};
+window.PagedConfig = {
+  auto: true,
+  before: async function () { if (document.fonts && document.fonts.ready) { await document.fonts.ready; } },
+  after: function (flow) {
+    try {
+      if (window.__bookEnhance) { window.__bookEnhance(); }
+      window.__bookPaged = { total: (flow && flow.total) || 0, pages: document.querySelectorAll('.pagedjs_page').length };
+      document.documentElement.dataset.paged = 'done';
+    } catch (e) {
+      window.__bookErrors.push('after: ' + String(e && e.stack || e));
+      document.documentElement.dataset.paged = 'error';
+    }
+  }
+};
+</script>
+<script src="assets/js/paged.polyfill.js"></script>
+<script src="assets/js/book.js"></script>
+</body>
+</html>
