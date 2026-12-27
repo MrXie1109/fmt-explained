@@ -1,69 +1,9 @@
 /* {fmt} Explained — print-first book stylesheet.
    Page: 176 mm × 250 mm.  Body: LXGW WenKai Mono.  Code/labels: JetBrains Mono. */
 
-@font-face {
-  font-family: "WenKai Mono";
-  src: url("../fonts/LXGWWenKaiMono-Light.ttf") format("truetype");
-  font-weight: 300;
-  font-style: normal;
-  font-display: block;
-}
-@font-face {
-  font-family: "WenKai Mono";
-  src: url("../fonts/LXGWWenKaiMono-Regular.ttf") format("truetype");
-  font-weight: 400;
-  font-style: normal;
-  font-display: block;
-}
-@font-face {
-  font-family: "WenKai Mono";
-  src: url("../fonts/LXGWWenKaiMono-Medium.ttf") format("truetype");
-  font-weight: 500;
-  font-style: normal;
-  font-display: block;
-}
-@font-face {
-  font-family: "JetBrains Mono";
-  src: url("../fonts/JetBrainsMono-Regular.ttf") format("truetype");
-  font-weight: 400;
-  font-style: normal;
-  font-display: block;
-}
-@font-face {
-  font-family: "JetBrains Mono";
-  src: url("../fonts/JetBrainsMono-Italic.ttf") format("truetype");
-  font-weight: 400;
-  font-style: italic;
-  font-display: block;
-}
-@font-face {
-  font-family: "JetBrains Mono";
-  src: url("../fonts/JetBrainsMono-Medium.ttf") format("truetype");
-  font-weight: 500;
-  font-style: normal;
-  font-display: block;
-}
-@font-face {
-  font-family: "JetBrains Mono";
-  src: url("../fonts/JetBrainsMono-Bold.ttf") format("truetype");
-  font-weight: 700;
-  font-style: normal;
-  font-display: block;
-}
-@font-face {
-  font-family: "JetBrains Mono";
-  src: url("../fonts/JetBrainsMono-BoldItalic.ttf") format("truetype");
-  font-weight: 700;
-  font-style: italic;
-  font-display: block;
-}
-@font-face {
-  font-family: "JetBrains Mono";
-  src: url("../fonts/JetBrainsMono-ExtraBold.ttf") format("truetype");
-  font-weight: 800;
-  font-style: normal;
-  font-display: block;
-}
+/* GitHub Pages reading edition: the embedded fonts are distributed in release 1e.
+   The web stylesheet omits @font-face rules and uses the system monospace fallback
+   so pages do not wait for ~80 MB of font downloads before Paged.js can start. */
 
 :root {
   --paper: #fffdf8;

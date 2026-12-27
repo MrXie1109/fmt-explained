@@ -23,22 +23,6 @@ jobs:
     steps:
       - name: Check out the text-only repository
         uses: actions/checkout@v4
-      - name: Fetch font binaries from release 1e
-        run: |
-          set -euo pipefail
-          fonts=(
-            JetBrainsMono-Bold.ttf JetBrainsMono-BoldItalic.ttf
-            JetBrainsMono-ExtraBold.ttf JetBrainsMono-Italic.ttf
-            JetBrainsMono-Medium.ttf JetBrainsMono-Regular.ttf
-            LXGWWenKaiMono-Light.ttf LXGWWenKaiMono-Medium.ttf
-            LXGWWenKaiMono-Regular.ttf
-          )
-          mkdir -p zh/assets/fonts en/assets/fonts
-          for f in "${fonts[@]}"; do
-            url="https://github.com/MrXie1109/fmt-explained/releases/download/1e/$f"
-            curl --fail --location --silent --show-error --retry 3 -o "zh/assets/fonts/$f" "$url"
-            cp "zh/assets/fonts/$f" "en/assets/fonts/$f"
-          done
       - name: Configure Pages
         uses: actions/configure-pages@v5
       - name: Upload Pages artifact

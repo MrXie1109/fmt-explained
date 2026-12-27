@@ -7,7 +7,7 @@ A source-level guide to **{fmt} 12.2.1** (commit `208219daff58f2a7438f6931cc2ddc
 | 中文版 | [PDF — release 1e](https://github.com/MrXie1109/fmt-explained/releases/download/1e/fmt-explained-zh.pdf) — 360 pages | [Read online · GitHub Pages](https://mrxie1109.github.io/fmt-explained/zh/) |
 | English | [PDF — release 1e](https://github.com/MrXie1109/fmt-explained/releases/download/1e/fmt-explained-en.pdf) — 467 pages | [Read online · GitHub Pages](https://mrxie1109.github.io/fmt-explained/en/) |
 
-PDF files are distributed as assets of GitHub Release **`1e`**; they are not stored in the Git tree. The font binaries used by the HTML editions are release assets of `1e` as well; they are fetched into the Pages artifact at deployment time, while their license texts remain under `assets/fonts/` and `third_party/`. The repository itself contains no binaries.
+PDF files are distributed as assets of GitHub Release **`1e`**; they are not stored in the Git tree. The font binaries used by the PDF editions and offered for download are release assets of `1e` as well; their license texts remain under `assets/fonts/` and `third_party/`. The Pages HTML editions deliberately use the system monospace fallback instead of downloading these large fonts, so Paged.js can start immediately. The repository itself contains no binaries.
 
 Read online via **GitHub Pages**: [中文版](https://mrxie1109.github.io/fmt-explained/zh/) · [English](https://mrxie1109.github.io/fmt-explained/en/) · [landing page](https://mrxie1109.github.io/fmt-explained/). The HTML editions are split into independently paginated chapters; opening the whole book as a single Paged.js document is what causes Chromium to run out of memory.
 
