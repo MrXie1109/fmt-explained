@@ -86,6 +86,48 @@ run offline, but Paged.js' core is still a build dependency.  The reader's
 crash-prone runtime path is gone; Paged.js has not vanished from the
 production toolchain.
 
+### Why Paged.js was slow and fragile
+
+Two published causes were investigated and patched in the vendored build-time
+copy:
+
+- **Bounds re-read after every appended node (quadratic).** Since Paged.js
+  #171, `renderTo()` appends a whole top-level element before checking
+  overflow, and the old code called `getBoundingClientRect()` after every
+  layout/append step.  Reading the page bounds forces a reflow of the
+  multi-column page, so a large single element became quadratic.  The fix
+  reads the bounds once per pass, just before `findBreakToken()` — upstream
+  [PR #373](https://github.com/pagedjs/pagedjs/pull/373).  In a controlled
+  test with a hard 15 s timeout per case, an 800-row table took 3.69 s with
+  the old per-node read and 1.02 s with the fix; 200 / 400 / 800 rows took
+  0.256 / 0.458 / 1.023 s (near-linear).
+- **Token lookups scanned the whole source document.** `findRef()` checks a
+  document's `indexOfRefs` map before falling back to
+  `querySelector("[data-ref=…]")`; Paged.js indexed rendered pages but not the
+  parsed source.  Every break/end-token lookup therefore cost O(source size),
+  making a run O(pages × document size).  `Chunker.flow()` now fills
+  `parsed.indexOfRefs` once with the first matching element per ref (the same
+  element the querySelector would return), following
+  [MDviewer PR #438](https://github.com/Chris0Jeky/MDviewer/pull/438).
+- **Text-node guards:** `tagAndCreateOverflowRange` and `indexOfTextNode`
+  assumed every previous sibling had a `.dataset`; text nodes do not.  These
+  produced the observed `Cannot read properties of undefined (reading
+  'splitFrom' / 'ref')` exceptions.  Both checks now guard for text nodes.
+- **A real overflow loop after revision:** Chapter 31's revised paragraphs
+  could fragment indefinitely in Paged.js 0.5.0 under the PDF fonts.  Keeping
+  that chapter's paragraphs whole (`article[data-chapter="ch-31"] p`) fixes
+  the loop; the chapter now lays out in about 1.1 s.
+
+**Residual limit (not hidden):** a synthetic stress case with hundreds of
+independent top-level `<p>` elements still grows superlinearly in Paged.js
+(100→800 paragraphs: ~0.66→10.4 s) even after the fixes above; detaching
+finished pages or CSS containment did not remove that slope.  The production
+engine avoids relying on one giant Paged.js run: every chapter is captured in
+its own headless page (the largest is 34 pages), and all 49 chapters / 517
+English web pages were captured and verified in about 20–25 seconds.  This is
+linear in the number of bounded chapters, not a proof that Paged.js is linear
+for arbitrary input.
+
 ## How the static reader works
 
 - `book.json` holds metadata, the outline, chapter order and anchor routing.
