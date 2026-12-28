@@ -1,4 +1,4 @@
-<article class="chapter appendix" data-appendix="app-a"><span class="anchor" id="app-a"></span><header class="chapter-opener appendix-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">APPENDICES / A</span></div><div class="chapter-number" aria-hidden="true">A</div><div class="chapter-heading"><div class="chapter-kicker">Appendix A</div><h1 class="chapter-title"><span class="title-text">Lab Environment and Reproduction</span></h1><p class="chapter-deck">The compilers, commands, directories, and minimal reproduction steps used in this book.</p></div></header><div class="chapter-body"><p>This appendix gives the minimum information needed to reproduce the book's experiments and build its HTML/PDF editions. It is not an installation tutorial; if a step differs on your platform because of the package manager, substitute an equivalent approach.</p>
+<article class="chapter appendix" data-appendix="app-a"><span class="anchor" id="app-a"></span><header class="chapter-opener appendix-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">APPENDICES / A</span></div><div class="chapter-number" aria-hidden="true">A</div><div class="chapter-heading"><div class="chapter-kicker">Appendix A</div><h1 class="chapter-title"><span class="title-text">Lab Environment and Reproduction</span></h1><p class="chapter-deck">The compilers, commands, directories, and minimal reproduction steps used in this book.</p></div></header><div class="chapter-body"><p>This appendix gives the minimum information needed to reproduce the book's experiments and build its PDF and online editions. It is not an installation tutorial; if a step differs on your platform because of the package manager, substitute an equivalent approach.</p>
 <h2 id="sec-A-1-heading"><span class="anchor-inline" id="sec-A-1"></span><span class="secnum">A.1</span>Directory layout and versions</h2>
 <p>The book project's root directory contains the following parts relevant to reproduction:</p>
 <table>
@@ -19,11 +19,19 @@
 </tr>
 <tr>
 <td><code>book/build.py</code></td>
-<td>Generator for HTML fragments and table-of-contents data from Markdown</td>
+<td>Markdown → HTML fragments, outline and chunk manifest; also rejects unrendered fenced blocks</td>
 </tr>
 <tr>
 <td><code>book/render_chunks.py</code></td>
-<td>Chunked Paged.js rendering, PDF merging, and generation of the HTML reading edition</td>
+<td>Per-chunk Paged.js rendering, PDF merging, and the intermediate chunked HTML artifact</td>
+</tr>
+<tr>
+<td><code>book/build_reader.py</code></td>
+<td>Bindery Engine 2 build: pre-paginate chapters, capture static pages, install/verify the reader</td>
+</tr>
+<tr>
+<td><code>book/reader_runtime/</code> · <code>book/reader_static/</code></td>
+<td>Private capture runtime (dynamic reader + Paged.js 0.5.0) and public static reader sources (no Paged.js)</td>
 </tr>
 <tr>
 <td><code>book/assets/css/book.css</code></td>
@@ -39,7 +47,7 @@
 </tr>
 <tr>
 <td><code>book/dist/</code></td>
-<td>Chunked HTML reading edition, fonts, Paged.js, and the final PDF</td>
+<td>Local build output: final PDF, intermediate chunks, fonts, and assets (not the public online reader)</td>
 </tr>
 <tr>
 <td><code>code/mini-fmt/</code></td>
@@ -51,7 +59,7 @@
 </tr>
 <tr>
 <td><code>tools/pagedjs/</code></td>
-<td>Paged.js 0.5.0 (a local copy kept with the project)</td>
+<td>Patched Paged.js 0.5.0, used at build time by the PDF and capture pipelines</td>
 </tr>
 </tbody>
 </table>
@@ -98,6 +106,7 @@
 <h2 id="sec-A-4-heading"><span class="anchor-inline" id="sec-A-4"></span><span class="secnum">A.4</span>Building the HTML and PDF</h2>
 <p>The book's PDF is not produced by manual layout.</p>
 <p>The manuscript source is in <code>book/content/</code>; <code>book/build.py</code> reads the table of contents in <code>book/manifest.py</code>, renders the Markdown, writes <code>book/build/index.raw.html</code>, <code>book/build/index.full.html</code>, <code>book/build/chunk_manifest.json</code>, and <code>outline.json</code>, and copies fonts, CSS, and Paged.js to <code>book/dist/assets/</code>.</p>
+<p>It fails if any rendered chunk still contains a raw fenced-code marker (for example, a backtick inside a caption).</p>
 <p>It depends on the Python packages <code>markdown-it-py</code> and <code>pygments</code>:</p>
 <figure class="listing language-bash"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing A-7</span><span class="listing-caption">bash</span></figcaption><pre tabindex="0"><code>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>markdown-it-py<span class="w"> </span>pygments</code></pre></div><pre class="listing-rest" tabindex="0"><code>python<span class="w"> </span>book/build.py
 </code></pre></figure>
@@ -107,23 +116,36 @@
 <p>Do not open <code>book/build/index.full.html</code> or <code>index.raw.html</code> directly in a browser: they put the entire book on a single Paged.js page, and the Chromium tab will crash.</p>
 <p><code>book/render_chunks.py</code> reads <code>chunk_manifest.json</code> and hands the 49 chunks (front matter, preface, guide, contents, each part opener, each chapter, each appendix, colophon, and back cover) to Paged.js to paginate separately.</p>
 <p>After waiting for <code>document.documentElement.dataset.paged === &quot;done&quot;</code>, it calls <code>page.pdf</code>, then uses PyMuPDF to merge the results in book order and add metadata and bookmarks.</p>
-<p>It also generates the chunked HTML reading edition in <code>book/dist/chunks/</code>: <code>book/dist/index.html</code> is a lightweight entry point, and each link paginates only one chapter.</p>
+<p>It also writes the older chunked HTML artifact under <code>book/dist/chunks/</code> for local inspection; that artifact is no longer the published reader.</p>
 <figure class="listing language-bash"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing A-9</span><span class="listing-caption">bash</span></figcaption><pre tabindex="0"><code>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>playwright</code></pre></div><pre class="listing-rest" tabindex="0"><code>python<span class="w"> </span>book/render_chunks.py<span class="w"> </span>--skip-build
 </code></pre></figure>
-<p>After pagination completes, <code>book/assets/js/book.js</code> does three things: it removes the empty shell pages left by Paged.js 0.5.0 when switching named pages that span a full page, fills in the running header and page number for each page, and replaces the empty page numbers in the table of contents with logical page numbers calculated from the actual pagination.</p>
+<p>The public online edition is built separately from the same sources by <code>book/build_reader.py</code>.</p>
+<p>It installs a private capture runtime, opens each chapter in its own headless Chromium page, measures the web pagination, and captures the finished page DOM plus processed CSS.</p>
+<p>It recomputes chapter starts and TOC page labels for the web layout, writes <code>pages/&lt;chunk&gt;.html</code>, <code>assets/css/pages.css</code> and <code>book.json</code> into the release edition (<code>en/</code> or <code>zh/</code>), then replaces the capture runtime with the static reader (<code>book/reader_static/</code>).</p>
+<p>The published reader never loads or executes Paged.js; it loads finished page cards and adds navigation, deep links and responsive scaling.</p>
+<p>Because web text uses system fallback fonts rather than the PDF's embedded fonts, <strong>web page numbers are measured for the web layout and may differ from the PDF's</strong>.</p>
+<p>The build finishes by opening every chapter through the static reader and checking page counts, anchor maps, zero Paged.js requests and zero browser errors; <code>book/qa/web-reader.json</code> records this verification.</p>
+<p>With the release repository checked out next to the book project (<code>../fmt-explained-release/</code>), the full sequence is:</p>
+<figure class="listing language-bash"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing A-10</span><span class="listing-caption">bash</span></figcaption><pre tabindex="0"><code>python<span class="w"> </span>book/build.py</code></pre></div><pre class="listing-rest" tabindex="0"><code>python<span class="w"> </span>book/render_chunks.py<span class="w"> </span>--skip-build
+python<span class="w"> </span>book/build_reader.py
+</code></pre></figure>
+<p>For the PDF chunk pages, <code>book/assets/js/book.js</code> does three things after pagination: it removes the empty shell pages left by Paged.js 0.5.0 when switching named pages that span a full page, fills in the running header and page number for each page, and replaces the empty page numbers in the table of contents with logical page numbers calculated from the actual pagination.</p>
 <p>It does not change the body text or any other text in the PDF apart from this page furniture, and the physical page order stays the same.</p>
 <p><code>book/qa/</code> stores sample PNG screenshots of selected physical pages — the cover, table of contents, part and chapter openers, and representative code pages — along with inspection script output, for visual checking.</p>
+<p>The offline QA data, working scripts and static-reader build stay with the source project; the public repository contains the finished reading editions.</p>
 <h2 id="sec-A-5-heading"><span class="anchor-inline" id="sec-A-5"></span><span class="secnum">A.5</span>Fonts and licenses</h2>
 <p>The body text uses the Light (300), Regular (400), and Medium (500) weights of LXGW WenKai Mono; code, labels, and running heads use JetBrains Mono (400, 500, 700, 800, and italic).</p>
 <p>The font files are in <code>book/assets/fonts/</code>, and the full corresponding SIL Open Font License 1.1 texts are in <code>OFL-LXGWWenKai.txt</code> and <code>OFL-JetBrainsMono.txt</code>.</p>
+<p>The PDF editions embed subsets of these fonts; the online edition uses system monospace fallback and does not download the large font files.</p>
 <p>The licenses for Paged.js 0.5.0 and the original {fmt} are kept with the project in their respective directories.</p>
-<p>The body text and original illustrations are licensed under CC BY 4.0, and code examples under MIT; the copyright page gives a fuller statement of these terms.</p>
+<p>Original text, original illustrations, layout and original code are licensed under <strong>CC BY-NC-SA 4.0</strong>; the fonts, Paged.js and short quotations from {fmt} retain their own licenses.</p>
+<p>The copyright page and repository <code>LICENSE</code> give the full statement.</p>
 <h2 id="sec-A-6-heading"><span class="anchor-inline" id="sec-A-6"></span><span class="secnum">A.6</span>Minimal troubleshooting checklist</h2>
 <ol>
 <li><strong><code>fmt::format</code> fails to compile with <code>call to consteval function ... is not a constant expression</code></strong>: This usually means the format string itself is wrong, not that the compiler is broken. Look at the <code>parse_*</code> branch indicated by the innermost error; for a custom formatter, check whether <code>parse</code> is <code>constexpr</code> and whether it stops at <code>}</code>.</li>
 <li><strong>Linking fails because <code>fmt::vformat</code> cannot be found</strong>: Confirm that you use <code>FMT_HEADER_ONLY</code> or link against <code>fmt::fmt</code>; do not mix the two in the same target.</li>
-<li><strong>Paged.js stays stuck at <code>data-paged=&quot;pending&quot;</code></strong>: Open the console and inspect <code>window.__bookErrors</code> and the network requests; a bad font path (404) or a JavaScript syntax error will make the preview fail. Chrome's <code>--allow-file-access-from-files</code> can help with local <code>file://</code> loading.</li>
-<li><strong>The PDF page count does not match <code>window.__bookPaged.pages</code></strong>: Check whether <code>prefer_css_page_size</code> was omitted, whether <code>page.pdf</code> was called before pagination finished, and whether the browser's default print margins still apply. Updates to Chromium and Paged.js may change pagination behavior; the browser version pinned by this project is listed at the beginning of the appendix.</li>
+<li><strong>Paged.js stays stuck at <code>data-paged=&quot;pending&quot;</code> during the PDF or capture build</strong>: Open the console and inspect <code>window.__bookErrors</code> and the network requests; a bad font path (404) or a JavaScript syntax error will make the preview fail. Chrome's <code>--allow-file-access-from-files</code> can help with local <code>file://</code> loading. The published online reader does not run Paged.js at all; if a chapter is blank there, check that <code>pages/&lt;chunk&gt;.html</code>, <code>book.json</code>, <code>assets/css/pages.css</code> and <code>../reader/reader.js</code> loaded.</li>
+<li><strong>The PDF page count does not match <code>window.__bookPaged.pages</code></strong>: Check whether <code>prefer_css_page_size</code> was omitted, whether <code>page.pdf</code> was called before pagination finished, and whether the browser's default print margins still apply. Updates to Chromium and Paged.js may change pagination behavior; the versions used for this edition are listed in the Guide's “Hands-on environment”.</li>
 <li><strong>mini's differential test results differ from the book's</strong>: First confirm the compiler and standard-library versions; the differences most likely come from <code>std::to_chars</code> floating-point rounding or formatting, or from <code>long double</code> precision, not from the integer/string logic. Record the specific difference, then decide whether to fix mini or list the difference as a platform limitation.</li>
 </ol>
 </div></article>

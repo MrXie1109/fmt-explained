@@ -1,4 +1,4 @@
-<article class="chapter appendix" data-appendix="app-a"><span class="anchor" id="app-a"></span><header class="chapter-opener appendix-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">APPENDICES / A</span></div><div class="chapter-number" aria-hidden="true">A</div><div class="chapter-heading"><div class="chapter-kicker">附录 A</div><h1 class="chapter-title"><span class="title-text">实验环境与复现</span></h1><p class="chapter-deck">本书使用过的编译器、命令、目录和最小复现步骤。</p></div></header><div class="chapter-body"><p>这个附录给出复现书中实验、构建本书 HTML/PDF 所需的最小信息。它不是安装教程；如果某个步骤在你的平台上因包管理器而不同，按等价方式替换即可。</p>
+<article class="chapter appendix" data-appendix="app-a"><span class="anchor" id="app-a"></span><header class="chapter-opener appendix-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">APPENDICES / A</span></div><div class="chapter-number" aria-hidden="true">A</div><div class="chapter-heading"><div class="chapter-kicker">附录 A</div><h1 class="chapter-title"><span class="title-text">实验环境与复现</span></h1><p class="chapter-deck">本书使用过的编译器、命令、目录和最小复现步骤。</p></div></header><div class="chapter-body"><p>这个附录给出复现书中实验、构建本书 PDF 与在线阅读版所需的最小信息。它不是安装教程；如果某个步骤在你的平台上因包管理器而不同，按等价方式替换即可。</p>
 <h2 id="sec-A-1-heading"><span class="anchor-inline" id="sec-A-1"></span><span class="secnum">A.1</span>目录与版本</h2>
 <p>本书项目根目录包含以下与复现有关的部分：</p>
 <table>
@@ -19,11 +19,19 @@
 </tr>
 <tr>
 <td><code>book/build.py</code></td>
-<td>Markdown → HTML 片段与目录数据生成器</td>
+<td>Markdown → HTML 片段、目录与分块清单；也拒绝未渲染的代码围栏</td>
 </tr>
 <tr>
 <td><code>book/render_chunks.py</code></td>
-<td>分块 Paged.js 渲染、PDF 合并与 HTML 阅读版生成</td>
+<td>分块 Paged.js 渲染、PDF 合并与中间分块 HTML 产物</td>
+</tr>
+<tr>
+<td><code>book/build_reader.py</code></td>
+<td>Bindery Engine 2 构建：预分页、抓取静态页面、安装并验证阅读器</td>
+</tr>
+<tr>
+<td><code>book/reader_runtime/</code> · <code>book/reader_static/</code></td>
+<td>私有捕获运行时（动态阅读器 + Paged.js 0.5.0）与公开静态阅读器源码（不运行 Paged.js）</td>
 </tr>
 <tr>
 <td><code>book/assets/css/book.css</code></td>
@@ -39,15 +47,19 @@
 </tr>
 <tr>
 <td><code>book/dist/</code></td>
-<td>分块 HTML 阅读版、字体、Paged.js 与最终 PDF</td>
+<td>本地构建输出：最终 PDF、中间分块、字体与资源（不是公开发布的在线版）</td>
 </tr>
 <tr>
 <td><code>code/mini-fmt/</code></td>
 <td>mini::fmt 源码、测试与 README</td>
 </tr>
 <tr>
+<td><code>probe/</code></td>
+<td>书中“实测”结论的文字版 C++ 探针源码（不含二进制）</td>
+</tr>
+<tr>
 <td><code>tools/pagedjs/</code></td>
-<td>Paged.js 0.5.0（随项目保存的本地副本）</td>
+<td>打过补丁的 Paged.js 0.5.0，供 PDF 与捕获管线在构建期使用</td>
 </tr>
 </tbody>
 </table>
@@ -83,6 +95,7 @@
 <p>这些探针不是本书的交付库，只用来核对正文中特别的陈述，例如 v12.2.1 的默认显示宽度精度、十六进制浮点的真实前缀、variant formatter 面对非空说明符的行为。若你的标准库/编译环境与作者不同而输出不一致，先确认版本，再查对应源码分支；不要直接把探针输出当成标准规范。</p>
 <h2 id="sec-A-4-heading"><span class="anchor-inline" id="sec-A-4"></span><span class="secnum">A.4</span>构建 HTML 与 PDF</h2>
 <p>本书的 PDF 不由手工排版生成。源稿在 <code>book/content/</code>，<code>book/build.py</code> 读取 <code>book/manifest.py</code> 的目录，渲染 Markdown，写出 <code>book/build/index.raw.html</code>、<code>book/build/index.full.html</code>、<code>book/build/chunk_manifest.json</code> 与 <code>outline.json</code>，并复制字体、CSS 与 Paged.js 到 <code>book/dist/assets/</code>。</p>
+<p>只要渲染后的任一片段仍含未渲染的代码围栏标记（例如 caption 里出现反引号），构建就会失败。</p>
 <p>它依赖 Python 包 <code>markdown-it-py</code> 与 <code>pygments</code>：</p>
 <figure class="listing language-bash"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 A-7</span><span class="listing-caption">bash</span></figcaption><pre tabindex="0"><code>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>markdown-it-py<span class="w"> </span>pygments</code></pre></div><pre class="listing-rest" tabindex="0"><code>python<span class="w"> </span>book/build.py
 </code></pre></figure>
@@ -91,18 +104,32 @@
 </code></pre></figure>
 <p>不要直接用浏览器打开 <code>book/build/index.full.html</code> 或 <code>index.raw.html</code>：它们把整本书放在一个 Paged.js 页面里，Chromium 标签页会崩溃。</p>
 <p><code>book/render_chunks.py</code> 读取 <code>chunk_manifest.json</code>，把 49 个片段（前置页、前言、指南、目录、每个 part opener、每章、每个附录、版记、封底）分别交给 Paged.js 分页；等待 <code>document.documentElement.dataset.paged === &quot;done&quot;</code> 后调用 <code>page.pdf</code>，再用 PyMuPDF 按全书顺序合并并加元数据与书签。</p>
-<p>它还会生成 <code>book/dist/chunks/</code> 的分块 HTML 阅读版：<code>book/dist/index.html</code> 是轻量入口，每个链接只分页一章。</p>
+<p>它还会写出 <code>book/dist/chunks/</code> 里的旧式分块 HTML 产物，供本地查看；该产物已不是公开发布的阅读器。</p>
 <figure class="listing language-bash"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 A-9</span><span class="listing-caption">bash</span></figcaption><pre tabindex="0"><code>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>playwright</code></pre></div><pre class="listing-rest" tabindex="0"><code>python<span class="w"> </span>book/render_chunks.py<span class="w"> </span>--skip-build
 </code></pre></figure>
-<p><code>book/assets/js/book.js</code> 在分页完成后做三件事：删除 Paged.js 0.5.0 在整页命名页切换时留下的空壳页、补上每页的书眉与页码、把目录里的空页码填成根据实际分页算出的逻辑页码。它不改变正文，也不改变 PDF 的物理页序之外的文本。<code>book/qa/</code> 保存了按物理页渲染的 PNG 截图与检查脚本的输出，用于目视核对封面、目录、part opener、章节 opener 与代码页。</p>
+<p>公开的在线阅读版由同一批源稿另经 <code>book/build_reader.py</code> 构建。</p>
+<p>它安装一个私有捕获运行时，在各自独立的无头 Chromium 页面中打开每一章，测量网页分页，并抓取排好的页面 DOM 与处理后的 CSS。</p>
+<p>随后按网页版面重新计算章节起始页与目录页码，把 <code>pages/&lt;chunk&gt;.html</code>、<code>assets/css/pages.css</code> 与 <code>book.json</code> 写进发布版本（<code>en/</code> 或 <code>zh/</code>），再把捕获运行时替换成静态阅读器（<code>book/reader_static/</code>）。</p>
+<p>发布版阅读器不加载、不执行 Paged.js，只载入成品页面卡片，并提供导航、深链接与自适应缩放。</p>
+<p>由于网页版使用系统回退字体，而不是 PDF 的内嵌字体，<strong>网页页码按屏幕排版单独测量，可能与 PDF 不同</strong>。</p>
+<p>构建最后会让每一章都经过静态阅读器，核对页数、锚点映射、零 Paged.js 请求与零浏览器错误；<code>book/qa/web-reader.json</code> 记录这份验证结果。</p>
+<p>把发布仓库检出到本书项目旁边（<code>../fmt-explained-release/</code>）后，完整顺序是：</p>
+<figure class="listing language-bash"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 A-10</span><span class="listing-caption">bash</span></figcaption><pre tabindex="0"><code>python<span class="w"> </span>book/build.py</code></pre></div><pre class="listing-rest" tabindex="0"><code>python<span class="w"> </span>book/render_chunks.py<span class="w"> </span>--skip-build
+python<span class="w"> </span>book/build_reader.py
+</code></pre></figure>
+<p>对于 PDF 的分块页面，<code>book/assets/js/book.js</code> 在分页完成后做三件事：删除 Paged.js 0.5.0 在整页命名页切换时留下的空壳页、补上每页的书眉与页码、把目录里的空页码填成根据实际分页算出的逻辑页码。它不改变正文，也不改变 PDF 的物理页序之外的文本。<code>book/qa/</code> 保存了按物理页渲染的 PNG 截图与检查脚本的输出，用于目视核对封面、目录、part opener、章节 opener 与代码页。离线 QA 数据、工作脚本与静态阅读器构建都留在源项目；公开仓库只放成品在线阅读版。</p>
 <h2 id="sec-A-5-heading"><span class="anchor-inline" id="sec-A-5"></span><span class="secnum">A.5</span>字体与许可</h2>
-<p>正文使用 LXGW WenKai Mono 的 Light（300）、Regular（400）、Medium（500），代码、标签与书眉使用 JetBrains Mono（400、500、700、800 及斜体）。字体文件位于 <code>book/assets/fonts/</code>，对应的 SIL Open Font License 1.1 全文为 <code>OFL-LXGWWenKai.txt</code> 与 <code>OFL-JetBrainsMono.txt</code>。Paged.js 0.5.0 与原 {fmt} 的许可分别随项目保存在各自目录。正文与原创插图采用 CC BY 4.0，代码示例采用 MIT；这些声明在版权页有更完整的表述。</p>
+<p>正文使用 LXGW WenKai Mono 的 Light（300）、Regular（400）、Medium（500），代码、标签与书眉使用 JetBrains Mono（400、500、700、800 及斜体）。</p>
+<p>字体文件位于 <code>book/assets/fonts/</code>，对应的 SIL Open Font License 1.1 全文为 <code>OFL-LXGWWenKai.txt</code> 与 <code>OFL-JetBrainsMono.txt</code>。</p>
+<p>PDF 内嵌这些字体的子集；在线阅读版使用系统等宽回退字体，不下载大字体文件。Paged.js 0.5.0 与原 {fmt} 的许可分别随项目保存在各自目录。</p>
+<p>原创正文、原创插图、版式与原创代码以 <strong>CC BY-NC-SA 4.0</strong> 许可发布；字体、Paged.js 与 {fmt} 的简短引用保留各自原有许可。</p>
+<p>版权页与仓库的 <code>LICENSE</code> 给出完整声明。</p>
 <h2 id="sec-A-6-heading"><span class="anchor-inline" id="sec-A-6"></span><span class="secnum">A.6</span>最小排错清单</h2>
 <ol>
 <li><strong><code>fmt::format</code> 编译失败，报 <code>call to consteval function ... is not a constant expression</code></strong>：这通常是格式串本身有错，而不是编译器坏了。看最内层错误里指向的 <code>parse_*</code> 分支；若是自定义 formatter，检查 <code>parse</code> 是否为 <code>constexpr</code>、是否停在 <code>}</code>。</li>
 <li><strong>链接失败，找不到 <code>fmt::vformat</code></strong>：确认使用了 <code>FMT_HEADER_ONLY</code> 或链接了 <code>fmt::fmt</code>；两者不要在同一目标里混用。</li>
-<li><strong>Paged.js 一直停在 <code>data-paged=&quot;pending&quot;</code></strong>：打开控制台看 <code>window.__bookErrors</code> 与网络请求；字体路径错（404）或 JavaScript 语法错误会让预览失败。Chrome 的 <code>--allow-file-access-from-files</code> 能帮助本地 <code>file://</code> 加载。</li>
-<li><strong>PDF 页数与 <code>window.__bookPaged.pages</code> 不一致</strong>：检查是否漏传 <code>prefer_css_page_size</code>、是否在分页完成前调用 <code>page.pdf</code>、以及浏览器默认打印页边距是否仍生效。Chromium 与 Paged.js 版本更新可能改变分页行为；本项目锁定的浏览器版本在附录开头列出。</li>
+<li><strong>Paged.js 在 PDF 或捕获构建中一直停在 <code>data-paged=&quot;pending&quot;</code></strong>：打开控制台看 <code>window.__bookErrors</code> 与网络请求；字体路径错（404）或 JavaScript 语法错误会让预览失败。Chrome 的 <code>--allow-file-access-from-files</code> 能帮助本地 <code>file://</code> 加载。公开发布的在线阅读器完全不运行 Paged.js；如果那里某章空白，检查 <code>pages/&lt;chunk&gt;.html</code>、<code>book.json</code>、<code>assets/css/pages.css</code> 与 <code>../reader/reader.js</code> 是否加载成功。</li>
+<li><strong>PDF 页数与 <code>window.__bookPaged.pages</code> 不一致</strong>：检查是否漏传 <code>prefer_css_page_size</code>、是否在分页完成前调用 <code>page.pdf</code>、以及浏览器默认打印页边距是否仍生效。Chromium 与 Paged.js 版本更新可能改变分页行为；本版使用的版本见《阅读指南》的“实验环境”。</li>
 <li><strong>mini 的差分测试结果与书中不同</strong>：先确认编译器与标准库版本；差异大概率来自 <code>std::to_chars</code> 的浮点舍入/格式或 <code>long double</code> 精度，而不是整数/字符串逻辑。把具体差异记下来，再决定是修 mini 还是把它列为平台限制。</li>
 </ol>
 </div></article>

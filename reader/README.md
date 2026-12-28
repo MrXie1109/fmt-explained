@@ -123,7 +123,7 @@ independent top-level `<p>` elements still grows superlinearly in Paged.js
 (100→800 paragraphs: ~0.66→10.4 s) even after the fixes above; detaching
 finished pages or CSS containment did not remove that slope.  The production
 engine avoids relying on one giant Paged.js run: every chapter is captured in
-its own headless page (the largest is 34 pages), and all 49 chapters / 517
+its own headless page (the largest is 34 pages), and all 49 chapters / 520
 English web pages were captured and verified in about 20–25 seconds.  This is
 linear in the number of bounded chapters, not a proof that Paged.js is linear
 for arbitrary input.

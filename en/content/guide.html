@@ -23,7 +23,7 @@
 <div class="dg-aside"><span class="dg-aside-label">For reference</span>Appendices A–F: environment and reproduction, quick reference, selected exercise answers, glossary, and source map</div>
 </figure>
 <h2 id="sec-guide-u2-heading" class="unnumbered"><span class="anchor-inline" id="sec-guide-u2"></span>Hands-on environment</h2>
-<p>The code experiments in the book need only two things: a C++ compiler that supports C++20 and a copy of the {fmt} 12.2.1 source. The author's environment is:</p>
+<p>The code experiments in the book need only two things: a C++ compiler that supports C++20 and a copy of the {fmt} 12.2.1 source. The author's build and reading environment is:</p>
 <table>
 <thead>
 <tr>
@@ -34,27 +34,31 @@
 <tbody>
 <tr>
 <td>Operating system</td>
-<td>Windows 11 (x86-64)</td>
+<td>Windows 11 (x86-64, build 22631)</td>
 </tr>
 <tr>
 <td>Compiler</td>
-<td>GCC 15.2 (MinGW-w64)</td>
+<td>GCC 15.2.0 (MinGW-w64)</td>
 </tr>
 <tr>
 <td>Python</td>
-<td>3.14.10 (toolchain for building HTML and PDF)</td>
+<td>3.14.10 (build scripts for HTML, PDF and the static web edition)</td>
 </tr>
 <tr>
-<td>Browser</td>
-<td>Chromium 159 (invoked through Playwright)</td>
+<td>Build browser</td>
+<td>Chrome/Chromium 159.0.8154.113 (invoked through Playwright 1.66.1)</td>
 </tr>
 <tr>
-<td>Typesetting</td>
-<td>Paged.js 0.5.0 + CSS Paged Media</td>
+<td>PDF layout</td>
+<td>Paged.js 0.5.0 (build-time copy) + CSS Paged Media</td>
 </tr>
 <tr>
 <td>PDF tooling</td>
-<td>PyMuPDF</td>
+<td>PyMuPDF 2.2 (MuPDF 1.28.6)</td>
+</tr>
+<tr>
+<td>Online reader</td>
+<td>Bindery Engine 2 (pre-rendered static pages; Paged.js is not executed in the reader)</td>
 </tr>
 <tr>
 <td>{fmt}</td>
@@ -111,8 +115,10 @@ git<span class="w"> </span>rev-parse<span class="w"> </span>HEAD
 <p>Both typefaces are monospaced or designed to be width-compatible: the widths of Latin and CJK characters are coordinated, so code blocks do not fall out of alignment because of a proportional font.</p>
 <p>The body text needs no additional serif or sans-serif fallback; when a glyph is missing from a typeface, it falls back to JetBrains Mono or a system monospaced font.</p>
 <p>A very small number of mathematical symbols may look slightly different from their surroundings.</p>
-<p>The book is produced HTML-first, then PDF.</p>
-<p>Its manuscript source is Markdown in <code>book/content/</code>; <code>book/build.py</code> turns it into HTML with semantic structure; Paged.js paginates in the browser according to @page rules, adding running heads, page numbers, table-of-contents page numbers, and bookmark information; finally Chromium exports the PDF.</p>
+<p>The book is produced HTML-first, then as a PDF and an online reading edition.</p>
+<p>Its manuscript source is Markdown in <code>book/content/</code>; <code>book/build.py</code> turns it into HTML with semantic structure; Paged.js paginates in headless Chromium according to @page rules, after which the page furniture is filled in (running heads, folios, table-of-contents page numbers); Chromium exports the PDF, which PyMuPDF merges and bookmarks.</p>
+<p>For the online edition, Bindery Engine 2 pre-paginates each chapter in headless Chromium, captures the page DOM, and serves it as static pages; the reader loads those pages without executing Paged.js, and adds a contents sidebar, chapter navigation, deep links, and responsive page scaling.</p>
+<p>Web page numbers are measured for the on-screen layout and may differ from the PDF's.</p>
 <p>Every page in the PDF has a corresponding structure in the HTML, so changing a line of text and rebuilding is more reliable than hand-tuning layout files.</p>
 <p>Appendix A gives the steps for reproducing the build pipeline; the copyright page and colophon explain the layout and fonts.</p>
 <aside class="callout callout-note"><div class="callout-head"><span class="callout-kind">note<span class="callout-dot">·</span>Note</span><span class="callout-title">About line wrapping in code blocks

@@ -20,8 +20,8 @@
 
 | 版本 | 在线阅读 | PDF |
 |---|---|---|
-| English | [Read online](https://mrxie1109.github.io/fmt-explained/en/) | [PDF — 474 页](https://github.com/MrXie1109/fmt-explained/releases/download/1e/fmt-explained-en.pdf) |
-| 中文版 | [在线阅读](https://mrxie1109.github.io/fmt-explained/zh/) | [PDF — 360 页](https://github.com/MrXie1109/fmt-explained/releases/download/1e/fmt-explained-zh.pdf) |
+| English | [Read online](https://mrxie1109.github.io/fmt-explained/en/) | [PDF — 476 页](https://github.com/MrXie1109/fmt-explained/releases/download/1e/fmt-explained-en.pdf) |
+| 中文版 | [在线阅读](https://mrxie1109.github.io/fmt-explained/zh/) | [PDF — 362 页](https://github.com/MrXie1109/fmt-explained/releases/download/1e/fmt-explained-zh.pdf) |
 
 PDF 作为 GitHub Release **[`1e`](https://github.com/MrXie1109/fmt-explained/releases/tag/1e)** 的资源发布，不放进 Git 仓库；字体等二进制文件同样放在 Release 中，许可文本在 `third_party/`。
 
@@ -47,6 +47,8 @@ PDF 作为 GitHub Release **[`1e`](https://github.com/MrXie1109/fmt-explained/re
 ## 审校
 
 中文书稿由两位独立审校者分别从语言表达和技术准确度（对照源码与编译探针）通读；修订后，两位又做了第二轮复查。英文版另有两轮独立的交叉审核：一位负责语言、忠实度与文体，一位负责技术准确度与结构；第三位修订者汇总两份报告、完成修订后付印。审校记录属于生产过程文件，不在公开发布中。
+
+**构建环境。** Windows 11（x86-64）、GCC 15.2.0（MinGW-w64）、Python 3.14.10、Chrome/Chromium 159.0.8154.113（通过 Playwright 1.66.1 调用）、Paged.js 0.5.0（仅用于构建期排版）、PyMuPDF 2.2，以及 {fmt} 12.2.1（commit `208219d`）。完整环境表见《阅读指南》的“实验环境”。
 
 ## 仓库说明
 

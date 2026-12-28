@@ -18,7 +18,7 @@
 <div class="dg-aside"><span class="dg-aside-label">随时查阅</span>附录 A–F：环境与复现、速查表、思考题选答、术语表与源码地图</div>
 </figure>
 <h2 id="sec-guide-u2-heading" class="unnumbered"><span class="anchor-inline" id="sec-guide-u2"></span>实验环境</h2>
-<p>本书的代码实验只需要两样东西：一个支持 C++20 的 C++ 编译器，以及一份 {fmt} 12.2.1 的源码。作者使用的环境是：</p>
+<p>本书的代码实验只需要两样东西：一个支持 C++20 的 C++ 编译器，以及一份 {fmt} 12.2.1 的源码。作者的构建与阅读环境是：</p>
 <table>
 <thead>
 <tr>
@@ -29,27 +29,31 @@
 <tbody>
 <tr>
 <td>操作系统</td>
-<td>Windows 11（x86-64）</td>
+<td>Windows 11（x86-64，build 22631）</td>
 </tr>
 <tr>
 <td>编译器</td>
-<td>GCC 15.2（MinGW-w64）</td>
+<td>GCC 15.2.0（MinGW-w64）</td>
 </tr>
 <tr>
 <td>Python</td>
-<td>3.14.10（构建 HTML / PDF 的工具链）</td>
+<td>3.14.10（构建 HTML、PDF 与静态网页版的工具链）</td>
 </tr>
 <tr>
-<td>浏览器</td>
-<td>Chromium 159（通过 Playwright 调用）</td>
+<td>构建浏览器</td>
+<td>Chrome/Chromium 159.0.8154.113（通过 Playwright 1.66.1 调用）</td>
 </tr>
 <tr>
-<td>排版</td>
-<td>Paged.js 0.5.0 + CSS Paged Media</td>
+<td>PDF 排版</td>
+<td>Paged.js 0.5.0（构建期使用）+ CSS Paged Media</td>
 </tr>
 <tr>
 <td>PDF 工具</td>
-<td>PyMuPDF</td>
+<td>PyMuPDF 2.2（MuPDF 1.28.6）</td>
+</tr>
+<tr>
+<td>在线阅读器</td>
+<td>Bindery Engine 2（预渲染静态页面；阅读器不执行 Paged.js）</td>
 </tr>
 <tr>
 <td>{fmt}</td>
@@ -92,7 +96,10 @@ git<span class="w"> </span>rev-parse<span class="w"> </span>HEAD
 <p>练习中的“编译失败”不是错误，而是预期结果。对这类题目，请把编译器输出的最内层错误贴出来，而不是只记“没通过”。如果你用的是不同编译器，错误文本会不同，但触发它的函数名（如 <code>basic_format_string</code>、<code>parse_custom_for</code>）应当相同。用 <code>-fsyntax-only</code> 可以只做前端检查，速度快，也适合放在脚本里。</p>
 <h2 id="sec-guide-u6-heading" class="unnumbered"><span class="anchor-inline" id="sec-guide-u6"></span>排版与字体</h2>
 <p>正文使用霞鹜文楷等宽（LXGW WenKai Mono）的 Light / Regular / Medium 三种字重，代码、文件路径、数字标签与书眉使用 JetBrains Mono。两种字体都采用等宽或等宽兼容的设计：西文与 CJK 字符的宽度关系经过设计，代码块不会因比例字体而错位。中文正文不需要额外的宋体或黑体回退；遇到字体中没有的字形，会回退到 JetBrains Mono 或系统等宽字体，极少数数学符号可能显示得与周围略有不同。</p>
-<p>本书是“先 HTML、后 PDF”的产物。源稿是 <code>book/content/</code> 里的 Markdown；<code>book/build.py</code> 把它变成带语义结构的 HTML；Paged.js 在浏览器中按 @page 规则分页，加入书眉、页码、目录页码与书签信息；最后 Chromium 输出 PDF。PDF 里的每一页在 HTML 里都有对应结构，改一行字再重新构建，比手工调排版文件更可靠。构建管线的复现步骤见附录 A，版式与字体的说明见版权页与版记。</p>
+<p>本书是“先 HTML，再 PDF 与在线阅读版”的产物。源稿是 <code>book/content/</code> 里的 Markdown；<code>book/build.py</code> 把它变成带语义结构的 HTML；Paged.js 在无头 Chromium 中按 <code>@page</code> 规则分页，随后补齐页面附属信息（书眉、页码、目录页码）；Chromium 导出 PDF，再由 PyMuPDF 按全书顺序合并并加书签。</p>
+<p>在线阅读版由 Bindery Engine 2 在构建期逐章预分页、抓取页面 DOM 后作为静态页面发布；阅读器只加载这些静态页面，不执行 Paged.js，并提供目录侧栏、章节导航、深链接和自适应缩放。</p>
+<p>网页页码按屏幕排版单独测量，可能与 PDF 不同。PDF 里的每一页在 HTML 里都有对应结构，改一行字再重新构建，比手工调排版文件更可靠。</p>
+<p>构建管线的复现步骤见附录 A，版式与字体的说明见版权页与版记。</p>
 <aside class="callout callout-note"><div class="callout-head"><span class="callout-kind">note<span class="callout-dot">·</span>旁注</span><span class="callout-title">关于代码块换行
 少数很长的代码行在窄页面中会自动折到下一行。这是为了保证印刷版不出现横向滚动；原源码中没有折行。需要原样复制时，请以仓库中的文件为准。书中的行号引用针对仓库原文，而不是折行后的显示。</span></div><div class="callout-body"></div></aside>
 <h2 id="sec-guide-u7-heading" class="unnumbered"><span class="anchor-inline" id="sec-guide-u7"></span>怎样算读完</h2>

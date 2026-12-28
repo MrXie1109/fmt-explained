@@ -20,8 +20,8 @@ Both editions are complete and independently typeset. The English edition was tr
 
 | Edition | Online reading | PDF |
 |---|---|---|
-| English | [Read online](https://mrxie1109.github.io/fmt-explained/en/) | [PDF — 474 pages](https://github.com/MrXie1109/fmt-explained/releases/download/1e/fmt-explained-en.pdf) |
-| 中文版 | [在线阅读](https://mrxie1109.github.io/fmt-explained/zh/) | [PDF — 360 页](https://github.com/MrXie1109/fmt-explained/releases/download/1e/fmt-explained-zh.pdf) |
+| English | [Read online](https://mrxie1109.github.io/fmt-explained/en/) | [PDF — 476 pages](https://github.com/MrXie1109/fmt-explained/releases/download/1e/fmt-explained-en.pdf) |
+| 中文版 | [在线阅读](https://mrxie1109.github.io/fmt-explained/zh/) | [PDF — 362 页](https://github.com/MrXie1109/fmt-explained/releases/download/1e/fmt-explained-zh.pdf) |
 
 PDFs are distributed as assets of GitHub Release **[`1e`](https://github.com/MrXie1109/fmt-explained/releases/tag/1e)** and are not stored in the Git tree. Font binaries are release assets as well; license texts live under `third_party/`. There are no binaries in the repository.
 
@@ -47,6 +47,8 @@ PDFs are distributed as assets of GitHub Release **[`1e`](https://github.com/MrX
 ## Editorial review
 
 The Chinese manuscript was read by two independent reviewers — one for language and expression, one for technical accuracy against the source and compile probes — and both checked the revised text again in a second round. The English edition had its own independent round-1 cross-review: one reviewer for language, fidelity and house style, another for technical accuracy and structure. A third pass reconciled the reports and applied the revisions before publication. The reports are production records and are not part of the public release.
+
+**Build environment.** Windows 11 (x86-64), GCC 15.2.0 (MinGW-w64), Python 3.14.10, Chrome/Chromium 159.0.8154.113 via Playwright 1.66.1, Paged.js 0.5.0 (build-time layout only), PyMuPDF 2.2, and {fmt} 12.2.1 (commit `208219d`). The full table is in the Guide's “Hands-on environment”.
 
 ## Repository
 
