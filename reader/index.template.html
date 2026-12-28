@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="{{lang}}" data-reader="bindery" data-reader-state="loading">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<title>{{title}}</title>
+<meta name="description" content="{{description}}">
+<link rel="icon" type="image/svg+xml" href="../reader/favicon.svg">
+<link rel="stylesheet" href="assets/css/pages.css" media="screen">
+<link rel="stylesheet" href="../reader/reader.css" media="screen">
+<noscript>
+  <style>
+    .loading { display: none !important; }
+    .noscript-note { max-width: 40rem; margin: 3rem auto; padding: 1.4rem 1.6rem; background: #fffdf8; border: 1px solid #c9bba9; line-height: 1.6; }
+  </style>
+</noscript>
+<script src="../reader/reader.js" defer></script>
+</head>
+<body class="bindery-body">
+<a class="bindery-skip" href="#main">Skip to reading area</a>
+<div id="app">
+  <header class="topbar" role="banner">
+    <button type="button" class="icon-btn nav-toggle" id="navToggle" aria-label="Toggle contents" aria-controls="sidebar" aria-expanded="true">
+      <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13"/></svg>
+    </button>
+    <a class="brand" href="{{home}}" aria-label="{{title}} — home">
+      <span class="brand-mark" aria-hidden="true">{fmt}</span><span class="brand-name">Explained</span>
+    </a>
+    <span class="crumb-sep" aria-hidden="true">/</span>
+    <span class="crumb" id="chapterCrumb">Loading…</span>
+    <div class="topbar-tools">
+      <span class="page-status" id="pageStatus" aria-hidden="true"></span>
+      <div class="chapter-stepper" role="group" aria-label="Chapter navigation">
+        <button type="button" class="icon-btn" id="prevBtn" aria-label="Previous chapter" title="Previous chapter (←)" disabled>
+          <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5 6.5 10l5.5 5.5"/></svg>
+        </button>
+        <button type="button" class="icon-btn" id="nextBtn" aria-label="Next chapter" title="Next chapter (→)" disabled>
+          <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m8 4.5 5.5 5.5L8 15.5"/></svg>
+        </button>
+      </div>
+      <a class="topbar-link" id="pdfLink" href="#" target="_blank" rel="noopener">PDF</a>
+      <a class="topbar-link" id="langLink" href="#">中文</a>
+    </div>
+  </header>
+  <div class="read-progress" aria-hidden="true"><span id="progressBar"></span></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Book contents">
+      <div class="sidebar-inner" id="sidebarInner"></div>
+    </aside>
+    <div class="scrim" id="scrim" hidden></div>
+
+    <main class="main" id="main" tabindex="-1">
+      <div class="stage">
+        <div class="loading" id="loading" role="status" aria-live="polite">
+          <div class="loading-mark"><span class="spinner" aria-hidden="true"></span><span id="loadingKicker">Opening the book</span></div>
+          <p class="loading-title" id="loadingTitle">Preparing the pages…</p>
+          <p class="loading-note" id="loadingNote">Loading the pages prepared for this chapter.</p>
+          <div class="loading-bar" aria-hidden="true"><span></span></div>
+        </div>
+
+        <div class="error-panel" id="errorPanel" hidden>
+          <div class="error-kicker">READER ERROR</div>
+          <h2 id="errorTitle">This chapter could not be typeset.</h2>
+          <p id="errorBody">The pre-rendered pages for this chapter could not be loaded. You can try again, or read the downloaded PDF instead.</p>
+          <div class="error-actions">
+            <button type="button" id="retryBtn">Try again</button>
+            <a id="errorPdf" href="#" target="_blank" rel="noopener">Download PDF</a>
+          </div>
+          <p class="error-detail" id="errorDetail" hidden></p>
+        </div>
+
+        <div id="pages" class="pages" aria-busy="true"></div>
+        <nav id="chapterPager" class="chapter-pager" aria-label="Chapter navigation" hidden></nav>
+      </div>
+    </main>
+  </div>
+</div>
+<noscript>
+  <div class="noscript-note">
+    <strong>This reading view needs JavaScript.</strong> Bindery loads the chapter pages that were pre-paginated at build time.
+    You can <a href="{{pdfUrl}}">download the PDF edition</a> instead.
+  </div>
+</noscript>
+<div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>

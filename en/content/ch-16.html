@@ -1,0 +1,189 @@
+<article class="chapter" data-chapter="ch-16" data-part="part-2"><span class="anchor" id="ch-16"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART II / CHAPTER 16</span></div><div class="chapter-number" aria-hidden="true">16</div><div class="chapter-heading"><div class="chapter-kicker">Chapter 16</div><h1 class="chapter-title"><span class="title-text">Floating Point: Short, Accurate, Fast</span></h1><p class="chapter-deck">Why the shortest round-trip representation is hard, what Dragonbox does in {fmt}, and how precision and rounding are carried out.</p></div><div class="objectives"><div class="objectives-label">Chapter objectives <span>OBJECTIVES</span></div><ul><li>Build a basic intuition for how IEEE 754 binary floating point relates to decimal representation</li><li>Understand Dragonbox&#x27;s shortest and correct-rounding goals, and where caching, fallback, and formatting live in {fmt}</li><li>See how the e, f, g, and a formats, precision, special values, and locale affect float output</li></ul></div></header><div class="chapter-body"><p>When you write <code>0.1</code> in C++, you do not get exactly one tenth.</p>
+<p>IEEE 754 <code>double</code> stores values in binary scientific notation; any decimal fraction whose denominator contains a prime factor other than 2 is usually not finitely representable.</p>
+<p>When formatting a <code>double</code>, the library faces the problem of writing a binary approximation as decimal text, while the reader wants to see <code>0.1</code>, not <code>0.1000000000000000055511151231257827021181583404541015625</code>.</p>
+<p>Choosing a decimal string between “short” and “accurate” is the primary problem the floating-point writer has to solve.</p>
+<p>The formal name for this problem is binary-to-decimal round-trip conversion.</p>
+<p>If a decimal string, when read back as the same floating-point type, yields the original bit pattern, the string round-trips.</p>
+<p>Among all such strings, the one that cannot be made any shorter is the shortest round-trip representation.</p>
+<p>{fmt}'s default <code>{}</code> for <code>float</code> and <code>double</code> aims for the shortest round-trip; typed or precision-bearing forms such as <code>{:f}</code>, <code>{:e}</code>, and <code>{:g}</code> produce the requested number of decimal places or significant digits and decide the last digit by correct rounding.</p>
+<h2 id="sec-16-1-heading"><span class="anchor-inline" id="sec-16-1"></span><span class="secnum">16.1</span>The shape of binary floating point</h2>
+<p>Take the most common type, <code>double</code>: its 64 bits are split into 1 sign bit, an 11-bit exponent, and a 52-bit fraction. The value of a normalized number is</p>
+<figure class="listing language-text"><figcaption class="listing-head"><span class="listing-label">Listing 16-1</span><span class="listing-caption">Numeric structure of a normalized binary64</span><span class="listing-file">IEEE 754</span></figcaption><pre tabindex="0"><code>(-1)^sign × (1 + fraction / 2^52) × 2^(exponent - 1023)
+</code></pre></figure>
+<p>The fraction hides a leading 1, which is why the documentation often says there are 53 significant bits; <code>float</code> has 1 sign bit, an 8-bit exponent, and a 23-bit fraction, for 24 significant bits.</p>
+<p>An all-zero exponent enters the subnormal numbers, and an all-one exponent means infinity or NaN (fraction zero is infinity, otherwise NaN).</p>
+<p><code>std::numeric_limits&lt;double&gt;::max_digits10</code> is usually 17, meaning any two distinct <code>double</code> values can be distinguished by 17 significant decimal digits; but a particular <code>double</code> often needs far fewer digits — 0.5 needs only a single <code>5</code>.</p>
+<p>When a binary value is converted to a decimal string, there is an interval of decimal numbers such that any real in the interval, rounded to <code>double</code>, yields the original value.</p>
+<p>A shortest round-trip algorithm looks for the simplest decimal representation in that interval: it prefers the fewest significant digits, and with one digit there may be several nearest candidates, so a tie-breaking rule decides which is chosen.</p>
+<p>Multiplying or dividing directly by powers of ten as in <code>v * 10^p</code> and then rounding accumulates error, especially at subnormals or extreme exponents; therefore these algorithms usually rely on big integers, precomputed power tables, or integer multiplication and shifts for exact decisions.</p>
+<p>Dragonbox is one such algorithm; its goal is to reduce the common path to a small number of integer multiplications and table lookups while keeping correct rounding and shortestness.</p>
+<h2 id="sec-16-2-heading"><span class="anchor-inline" id="sec-16-2"></span><span class="secnum">16.2</span>Where Dragonbox sits in {fmt}</h2>
+<p>The <code>format-inl.h</code> from 12.2.1 implements a set of conversion routines for <code>float</code> and <code>double</code> in <code>namespace detail::dragonbox</code> (starting at <code>format-inl.h:205</code>). The core entry point is:</p>
+<figure class="listing language-cpp"><figcaption class="listing-head"><span class="listing-label">Listing 16-2</span><span class="listing-caption">Dragonbox&#x27;s result is a decimal significand and an exponent</span><span class="listing-file">fmt/format-inl.h: around line 1273</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">T</span><span class="o">&gt;</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">to_decimal</span><span class="p">(</span><span class="n">T</span><span class="w"> </span><span class="n">x</span><span class="p">)</span><span class="w"> </span><span class="k">noexcept</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">decimal_fp</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;</span><span class="p">;</span>
+</code></pre></figure>
+<p><code>decimal_fp&lt;T&gt;</code> usually contains an integer <code>significand</code> and an <code>exponent</code>, representing <code>significand × 10^exponent</code>.</p>
+<p>It does not decide the output format; it only turns a floating-point bit pattern into the shortest decimal significand and exponent.</p>
+<p>After that, <code>write_float</code> decides whether to write fixed-point or scientific notation and where to put the decimal point and exponent sign; width, padding, grouping, and locale are all handled in the output layer that follows.</p>
+<p>The power table cache in <code>format-inl.h</code> is controlled by <code>FMT_USE_FULL_CACHE_DRAGONBOX</code>.</p>
+<p>The full cache occupies more static data but saves the computation of restoring a 128-bit power from the compressed table each time; the 12.2.0 changelog says that enabling the full cache by default (unless optimizing for binary size) gave floating-point formatting a speedup of about 10% to 25%.</p>
+<p>When the compiler defines <code>__OPTIMIZE_SIZE__</code>, or the user explicitly sets <code>FMT_USE_FULL_CACHE_DRAGONBOX</code> to 0, it falls back to the compact path (<code>format-inl.h:37-43</code>).</p>
+<p>This is {fmt}'s usual trade-off: prefer speed by default, and trade back for a smaller binary with a macro when size matters.</p>
+<p><code>is_fast_float&lt;T&gt;</code> (<code>format.h:713-717</code>) determines whether a type is a floating-point type that is <code>is_iec559</code> and no larger than <code>double</code>, which usually covers <code>float</code> and <code>double</code>.</p>
+<p>Only for those, with no explicit type and no precision specified, and not during constant evaluation, does the runtime <code>write</code> call <code>dragonbox::to_decimal</code> directly to take the shortest path.</p>
+<p><code>long double</code> may be the 80-bit x87 extended format, 128-bit quadruple precision, or the same as <code>double</code>, depending on the platform; types such as <code>__float128</code> go through the generic <code>format_float</code> path.</p>
+<p>The source also contains detection for <code>double-double</code> (<code>digits == 106</code>), which shows that it needs to accommodate representations wider than the standard ones.</p>
+<p>The specifier-less <code>write(OutputIt out, T value)</code> has an even faster path (<code>format.h:3527-3588</code>): it calls <code>dragonbox::to_decimal</code> directly, then chooses <code>write_fixed</code> or scientific notation based on the exponent range.</p>
+<p>This path does not go through the general width/precision logic of <code>format_specs</code>.</p>
+<p>Because of it, <code>fmt::format(&quot;{}&quot;, 1.0)</code> does not need to build a <code>format_specs</code> first and go through the full writer, and the result stays closer to the shortest-representation goal.</p>
+<h2 id="sec-16-3-heading"><span class="anchor-inline" id="sec-16-3"></span><span class="secnum">16.3</span>Conversions with a precision requirement</h2>
+<p>Once a precision or a non-default type is given explicitly, shortest round-trip is no longer the goal. <code>write(OutputIt out, T value, format_specs specs, locale_ref loc)</code> (starting at <code>format.h:3469</code>) does the following:</p>
+<ol>
+<li>If <code>specs.localized()</code> and <code>write_loc</code> can handle the value, take the localized path first.</li>
+<li>Determine the sign with <code>signbit</code> rather than <code>value &lt; 0</code>, because <code>NaN &lt; 0</code> is false while <code>-0.0</code> has sign bit 1.</li>
+<li>Hand non-finite values to <code>write_nonfinite</code>: the case of <code>nan</code>/<code>inf</code> follows the uppercase types <code>F</code>/<code>E</code>/<code>G</code>, while width and padding are still handled as usual; the payload of a <code>NaN</code> is not printed bit for bit.</li>
+<li>If zero padding is requested and the sign is non-empty, write the sign first and reduce the width, so that zero padding does not swallow the sign.</li>
+<li>When <code>precision</code> is negative, the type is <code>none</code>, and the value is a fast float, use the Dragonbox shortest path; otherwise use <code>format_float</code>, adjusting the precision passed in for types such as <code>e</code> and <code>f</code>, and output the final result with <code>write_float</code>.</li>
+</ol>
+<p>When <code>precision</code> is finite, <code>format_float</code> (starting at <code>format.h:3171</code>) generates the specified number of decimal digits and handles carries and trailing zeros at the end.</p>
+<p>The source retains a Dragon4-style <code>format_dragon</code> fallback path for wider types, constant evaluation, or exact modes when needed.</p>
+<p>For the vast majority of <code>double</code> calls, the common shortest path goes through Dragonbox; precision-constrained paths rely more on the existing decimal conversion machinery.</p>
+<p>Describing the two as “all Dragonbox” is not accurate; reading the changelog and the branches in <code>format.h</code> shows which path is enabled under which conditions.</p>
+<p>The rules for the various types are as follows, taken from the 12.2.1 syntax documentation and source:</p>
+<table>
+<thead>
+<tr>
+<th>Type</th>
+<th>Meaning of precision</th>
+<th>Default precision (when omitted)</th>
+<th>Key output characteristics</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>e</code> / <code>E</code></td>
+<td>Digits after the decimal point</td>
+<td>6</td>
+<td>Scientific notation, with <code>e</code>/<code>E</code> exponent marker</td>
+</tr>
+<tr>
+<td><code>f</code> / <code>F</code></td>
+<td>Digits after the decimal point</td>
+<td>6</td>
+<td>Fixed-point; <code>F</code> makes <code>inf</code>/<code>nan</code> uppercase</td>
+</tr>
+<tr>
+<td><code>g</code> / <code>G</code></td>
+<td>Number of significant digits</td>
+<td>6</td>
+<td>Scientific notation when the exponent is less than -4 or not less than the precision; trailing zeros removed by default</td>
+</tr>
+<tr>
+<td><code>a</code> / <code>A</code></td>
+<td>Number of fractional hex digits of the significand</td>
+<td>Shortest number of digits that round-trips</td>
+<td>Always writes the <code>0x</code>/<code>0X</code> prefix and the <code>p</code> exponent</td>
+</tr>
+<tr>
+<td>no type</td>
+<td>Not applicable (see below for what a specified precision means)</td>
+<td>shortest round-trip</td>
+<td>May switch between fixed-point and scientific notation as needed</td>
+</tr>
+</tbody>
+</table>
+<p>A call with no type but with a precision, such as <code>fmt::format(&quot;{:.3}&quot;, 1.2345)</code>, uses precision as the number of significant digits in the general style of <code>g</code>; at the entry point to the <code>format_float</code> call, the source uses <code>exp_upper</code> as the default upper bound.</p>
+<p>When <code>precision == 0</code>, <code>g</code> is adjusted to 1; this is a detail inherited from C/Python-style formatting rules, and the source sets <code>precision = 1</code> directly in the <code>precision == 0</code> branch.</p>
+<p>Trailing-zero trimming for <code>{:g}</code> is done at the end of <code>format_float</code> by <code>if (!fixed &amp;&amp; !specs.alt())</code>: without <code>#</code>, it removes <code>'0'</code> from the end of the buffer and adjusts the exponent; with <code>#</code>, it keeps the trailing zeros and the decimal point.</p>
+<p>Whether <code>{:e}</code> and <code>{:f}</code> are forced to include a decimal point is decided by the <code>alt</code> flag; before entering <code>format_float</code>, the source adjusts these specs with <code>specs.set_alt()</code> to keep them consistent with the formatting semantics.</p>
+<h2 id="sec-16-4-heading"><span class="anchor-inline" id="sec-16-4"></span><span class="secnum">16.4</span>Sign, non-finite values, and negative zero</h2>
+<p><code>fmt::format(&quot;{}&quot;, -0.0)</code> outputs <code>-0</code>, because the sign comes from <code>signbit</code>; comparing <code>value &lt; 0</code> first would treat negative zero as positive.</p>
+<p><code>fmt::format(&quot;{:+}&quot;, 0.0)</code> gives <code>+0</code>, and in <code>fmt::format(&quot;{: f}&quot;, -0.0)</code> the sign and space rules likewise combine <code>signbit</code> and <code>sign</code>.</p>
+<p>Sign options in the floating-point writer share the concept of a “prefix position” with integers, but the floating-point sign is assembled separately in <code>format_float</code> or <code>write_float</code>, in front of the significand.</p>
+<p><code>NaN</code> compares unequal to everything, including itself: <code>value != value</code> is true for a NaN and false for every ordinary value.</p>
+<p>{fmt} implements <code>isnan</code> as <code>value != value</code> because <code>std::isnan</code> is unavailable for types such as <code>__float128</code>.</p>
+<p>The text for infinity and NaN is <code>inf</code>/<code>nan</code> or uppercase <code>INF</code>/<code>NAN</code>, with a leading <code>-</code> when signed; it is lowercase unless an uppercase type such as <code>F</code>/<code>E</code>/<code>G</code> is given.</p>
+<p>Width pads these short strings to the total width; non-finite values are left-aligned by default, so <code>{:8}</code> gives <code>nan     </code> for <code>nan</code>, and only an explicit <code>{:&gt;8}</code> gives <code>     nan</code>.</p>
+<p><code>{:08}</code> also does not use zero padding for non-finite values: it uses the numeric default alignment and fills with spaces.</p>
+<p>The source's <code>write_nonfinite</code> calls <code>write_padded</code> without passing <code>default_align</code>, whose default template argument is <code>align::left</code>.</p>
+<p>The implementation of <code>a</code>/<code>A</code> is separate from the decimal path.</p>
+<p><code>format_hexfloat</code> (<code>format.h:3071-3155</code>) splits the IEEE 754 bits directly: it writes the significand as hexadecimal digits in groups of 4 bits and computes the leading bit and the exponent; with a precision it performs hexadecimal rounding, strips trailing zeros, and pads to the requested number of digits.</p>
+<p>It <strong>always</strong> writes the <code>0x</code> or <code>0X</code> prefix, and <code>#</code> only forces a decimal point.</p>
+<p>For example:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 16-3</span><span class="listing-caption">Actual hexadecimal floating-point output (measured on 12.2.1)</span><span class="listing-file">hexfloat.cpp</span></figcaption><pre tabindex="0"><code><span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:a}"</span><span class="p">,</span><span class="w"> </span><span class="mf">1.5</span><span class="p">);</span><span class="w">    </span><span class="c1">// "0x1.8p+0"</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:#a}"</span><span class="p">,</span><span class="w"> </span><span class="mf">1.5</span><span class="p">);</span><span class="w">   </span><span class="c1">// "0x1.8p+0"</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:a}"</span><span class="p">,</span><span class="w"> </span><span class="mf">1.0</span><span class="p">);</span><span class="w">    </span><span class="c1">// "0x1p+0"</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:#a}"</span><span class="p">,</span><span class="w"> </span><span class="mf">1.0</span><span class="p">);</span><span class="w">   </span><span class="c1">// "0x1.p+0"</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:A}"</span><span class="p">,</span><span class="w"> </span><span class="mf">1.5</span><span class="p">);</span><span class="w">    </span><span class="c1">// "0X1.8P+0"</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:.3a}"</span><span class="p">,</span><span class="w"> </span><span class="mf">1.5</span><span class="p">);</span><span class="w">  </span><span class="o">//</span><span class="w"> </span><span class="s">"0x1.800p+0"</span>
+</code></pre></figure>
+<p>The wording in the official <code>syntax.md</code> that “<code>#</code> adds the <code>0x</code> prefix” does not match the 12.2.1 source; when writing tests, follow the source behavior.</p>
+<p>Under <code>a</code>, precision is the number of hexadecimal fractional digits; when omitted, the source keeps the fewest hexadecimal digits that can express the value and removes trailing zeros.</p>
+<h2 id="sec-16-5-heading"><span class="anchor-inline" id="sec-16-5"></span><span class="secnum">16.5</span>Locale, grouping, and the decimal point</h2>
+<p>A floating-point specifier with <code>L</code> first tries <code>write_loc</code>, which applies the locale's <code>decimal_point</code>, <code>thousands_sep</code>, and grouping rules to the converted digits through <code>format_facet&lt;std::locale&gt;</code>.</p>
+<p>This step requires <code>FMT_USE_LOCALE</code> to be true; otherwise <code>write_loc</code> returns false, and the ordinary <code>write_float</code> that follows can still produce the formatted text, just without grouping.</p>
+<p>Inside <code>write_float</code> it uses <code>digit_grouping</code>, or <code>fallback_digit_grouping</code> during constant evaluation; <code>do_write_float</code> decides, according to whether the type is <code>fixed</code> or exponential, the order of sign, integer part, grouping, decimal point, or significand plus exponent.</p>
+<p><code>L</code> has details for grouping positions and exponent writing with types such as <code>g</code>; the whole flow is longer than the ordinary <code>write_float</code> and is worth enabling only when numbers really need to be displayed for the current locale.</p>
+<p>With the default locale (an empty <code>locale_ref</code>), <code>decimal_point</code> is <code>.</code> and <code>thousands_sep</code> is empty.</p>
+<p><code>write_float</code> uses a fast <code>digit_grouping</code> instance for an empty locale; the overhead is mainly one empty grouping check, with no repeated lookups of the global locale.</p>
+<p>This is the basis for {fmt}'s cross-platform stable default output while still being able to localize when needed.</p>
+<h2 id="sec-16-6-heading"><span class="anchor-inline" id="sec-16-6"></span><span class="secnum">16.6</span>Correctness, testing, and performance</h2>
+<p>Floating-point formatting is the part of the library most prone to being “right at first glance and wrong at the boundary”.</p>
+<p>In <code>format-test.cc</code> you can find many cases with exact expected values: the shortest representation of <code>0.1</code>, the fixed/scientific switch at <code>1e-4</code> and <code>1e-5</code>, the thresholds at <code>1e15</code> and <code>1e16</code>, <code>0.099L</code> with two fixed decimals, <code>0.1</code> with 16 significant digits, and subnormals, upper and lower bounds, negative zero, round-to-even, and so on.</p>
+<p><code>test/fuzzing/float.cc</code> feeds random bit patterns to the formatter in search of crashes and obvious disagreements.</p>
+<p>The floating-point part also includes a <code>bigint</code> formatter for printing big-integer intermediate results in tests or diagnostics (around <code>format-inl.h:1399</code>).</p>
+<p>The 12.2.1 changelog gives a set of benchmarks around the full Dragonbox cache introduced in 12.2.0 (Apple M1 Pro, Clang 17, random numbers; lower is better):</p>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th style="text-align:right">Time (ns/call)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>fmt (full cache)</td>
+<td style="text-align:right">22.07</td>
+</tr>
+<tr>
+<td>fmt (compact cache)</td>
+<td style="text-align:right">29.55</td>
+</tr>
+<tr>
+<td>ryu</td>
+<td style="text-align:right">35.21</td>
+</tr>
+<tr>
+<td>double-conversion</td>
+<td style="text-align:right">81.81</td>
+</tr>
+<tr>
+<td><code>sprintf</code></td>
+<td style="text-align:right">726.27</td>
+</tr>
+<tr>
+<td><code>ostringstream</code></td>
+<td style="text-align:right">864.34</td>
+</tr>
+</tbody>
+</table>
+<p>These numbers show relative position for that commit, that machine, and that conversion task, not a law that applies to all platforms.</p>
+<p>The numbers for <code>sprintf</code> and iostreams include locale machinery, the formatting engine, and buffering overhead; {fmt}'s 22 ns is only around the conversion core and excludes the upper-level <code>std::string</code> allocation or a user-supplied output sink.</p>
+<p>When reading a performance table, asking what exactly was measured is more valuable than arguing about “who is fastest”.</p>
+<p>Can the floating-point writer also be used in constant evaluation?</p>
+<p>12.x marks <code>write</code> and related functions <code>FMT_CONSTEXPR20</code>; on compilers that support C++20 constant evaluation, the <code>FMT_COMPILE</code> compile-time path can complete some floating-point conversions at compile time.</p>
+<p>When <code>is_fast_float</code> and <code>is_constant_evaluated()</code> hold, it falls back to the generic <code>write&lt;Char&gt;(out, value, format_specs())</code> path, because Dragonbox table lookup, <code>memcpy</code>, and the like may not all be usable in constant evaluation.</p>
+<p>This pattern — the same output semantics, different evaluation implementations — is the result of gradually migrating between old and new compiler capabilities.</p>
+<h2 id="sec-16-u7-heading" class="unnumbered"><span class="anchor-inline" id="sec-16-u7"></span>Summary</h2>
+<p>Floating-point formatting turns a binary value into a decimal significand and exponent, then writes it in fixed-point, scientific, or hexadecimal form according to the specifier.</p>
+<p>The default specifier-less path for <code>float</code>/<code>double</code> uses Dragonbox to obtain the shortest round-trip representation; paths with a precision or type requirement perform correct rounding and format selection through <code>format_float</code> and <code>write_float</code>; wider types take the generic fallback.</p>
+<p>The sign must come from <code>signbit</code>, and non-finite values, negative zero, the hexadecimal prefix, and letter case each have their own branches.</p>
+<p><code>L</code> applies locale grouping and the decimal point at the last stage, while the default path stays locale-independent.</p>
+<p>The complexity of the floating-point writer comes mainly from the invariants of “short” and “accurate”, not from the tricks of assembling characters.</p>
+<h2 id="sec-16-u8-heading" class="unnumbered"><span class="anchor-inline" id="sec-16-u8"></span>Exercises</h2>
+<ol>
+<li>Use <code>std::bit_cast&lt;uint64_t&gt;</code> (C++20) to inspect the hexadecimal bit patterns of <code>0.1</code>, <code>0.5</code>, <code>1.0/3</code>, and <code>-0.0</code>, and point out the sign bit, exponent, and fraction. Then read the result of <code>fmt::format(&quot;{}&quot;, x)</code> back with <code>std::from_chars</code> or <code>strtod</code> and verify that it yields the same bit pattern.</li>
+<li>Why does the rounding direction of <code>{:.0f}</code> for <code>0.5</code> and <code>1.5</code> need “round to even”? Find a related test in <code>format_float</code> or <code>format-test.cc</code>, and explain how the library guarantees it.</li>
+<li>Without code, predict the results of <code>fmt::format(&quot;{}&quot;, 1e-4)</code>, <code>fmt::format(&quot;{}&quot;, 1e-5)</code>, <code>fmt::format(&quot;{}&quot;, 1e15)</code>, and <code>fmt::format(&quot;{}&quot;, 1e16)</code>, then compare them with the results of <code>{:g}</code>. Explain why the “shortest round-trip” of <code>{}</code> and the “significant digits” of <code>{:g}</code> diverge at these points.</li>
+<li>Read <code>format_hexfloat</code> and verify which conditional line accounts for the difference between <code>{:#a}</code> and <code>{:a}</code> for <code>1.0</code>. Explain which <code>alt</code> condition would be broken if the implementation followed the syntax document.</li>
+<li>With <code>FMT_USE_FULL_CACHE_DRAGONBOX</code> enabled and disabled, compile a small benchmark that calls <code>fmt::format(&quot;{}&quot;, x)</code> on a large array of <code>double</code> (using <code>FMT_COMPILE</code> is recommended). Record the executable size and run time, and do not extrapolate the results to your production platform.</li>
+</ol>
+</div></article>

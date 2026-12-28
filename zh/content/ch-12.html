@@ -1,0 +1,148 @@
+<article class="chapter" data-chapter="ch-12" data-part="part-2"><span class="anchor" id="ch-12"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART II / CHAPTER 12</span></div><div class="chapter-number" aria-hidden="true">12</div><div class="chapter-heading"><div class="chapter-kicker">第 12 章</div><h1 class="chapter-title"><span class="title-text">实参的旅程：从参数包到类型擦除</span></h1><p class="chapter-deck">format_arg_store 的布局、被打包的描述符、union 中的值，以及 dynamic_format_arg_store 的所有权。</p></div><div class="objectives"><div class="objectives-label">本章目标 <span>OBJECTIVES</span></div><ul><li>读懂 format_arg_store、named_arg_store、descriptor 和 value union 的内存与类型设计</li><li>理解 packed 与 unpacked 两种存储路径以及 basic_format_args 的视图语义</li><li>说清动态参数存储何时复制、何时引用，以及悬垂引用的来源</li></ul></div></header><div class="chapter-body"><p>从 <code>make_format_args</code> 返回的对象，到 <code>format_handler</code> 里按编号取出的 <code>basic_format_arg</code>，中间有一条不算长却层次分明的流水线：输入是一组静态类型已知的实参，输出是一个运行期可按下标访问的视图。第 8 章看了类型擦除的访问端；这一章把存储端的布局、描述符与所有权补完。理解它们，才能判断一个格式化调用有没有拷贝、什么时候引用了临时对象，以及为什么有时参数上限是 15 个。</p>
+<h2 id="sec-12-1-heading"><span class="anchor-inline" id="sec-12-1"></span><span class="secnum">12.1</span>类型标签占四位</h2>
+<p><code>detail::type</code> 枚举（<code>base.h:963-984</code>）把参数类别编号成从 1 开始的小整数：<code>int_type</code>、<code>uint_type</code>、<code>long_long_type</code>、<code>ulong_long_type</code>、<code>int128_type</code>、<code>uint128_type</code>、<code>bool_type</code>、<code>char_type</code> 是整数类，接着是 <code>float_type</code>、<code>double_type</code>、<code>long_double_type</code>，最后是 <code>cstring_type</code>、<code>string_type</code>、<code>pointer_type</code>、<code>custom_type</code>。</p>
+<p><code>none_type</code> 是 0，用于空参数。枚举里还插入了 <code>last_integer_type</code>、<code>last_numeric_type</code> 这样的哨兵，方便区间判断 <code>&lt;= last_integer_type</code>。</p>
+<p>四种最基本的整型映射值得记住：<code>signed char</code>、<code>short</code> 被提升为 <code>int</code>，<code>unsigned char</code>、<code>unsigned short</code> 被提升为 <code>unsigned</code>，<code>long</code> 在“它与 int 同宽”的平台上可能落到 <code>int</code> 或 <code>unsigned</code>，否则落到 <code>long long</code> 或 <code>unsigned long long</code>。</p>
+<p><code>long long</code> 与 <code>unsigned long long</code> 有独立标签；<code>__int128</code> 在支持它的平台上也有独立标签。</p>
+<p><code>bool</code> 与 <code>char</code> 没有并入整型标签，尽管它们常能和整型互相转换；在格式化时需要把“打印数字”与“打印 true/false、打印字符”区分开。</p>
+<p>字符串有两种标签：<code>const char*</code> 属于 <code>cstring_type</code>，<code>basic_string_view</code> 属于 <code>string_type</code>。在 <code>value</code> 联合体里两者都存成 <code>string_value{data,size}</code>，区别在构造时：C 字符串的 <code>size</code> 在编译期求值中可能先置 0，运行时再从指针求出长度；字符串视图直接取已有的长度。指针标签只用于 <code>void*</code> 与 <code>const void*</code>，其它对象指针在映射阶段就被拒绝。</p>
+<h2 id="sec-12-2-heading"><span class="anchor-inline" id="sec-12-2"></span><span class="secnum">12.2</span>value 联合体中的存放方式</h2>
+<p><code>detail::value&lt;Context&gt;</code>（<code>base.h:2127-2166</code>）的联合体成员，对应着每种内置标签：</p>
+<table>
+<thead>
+<tr>
+<th>标签</th>
+<th>联合体成员</th>
+<th>存的是值还是引用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>整型标签</td>
+<td><code>int_value</code>、<code>uint_value</code>、<code>long_long_value</code>、<code>ulong_long_value</code>、<code>int128_value</code> 等</td>
+<td>值</td>
+</tr>
+<tr>
+<td><code>bool_type</code></td>
+<td><code>bool_value</code></td>
+<td>值</td>
+</tr>
+<tr>
+<td><code>char_type</code></td>
+<td><code>char_value</code></td>
+<td>值</td>
+</tr>
+<tr>
+<td>浮点标签</td>
+<td><code>float_value</code>、<code>double_value</code>、<code>long_double_value</code></td>
+<td>值</td>
+</tr>
+<tr>
+<td><code>pointer_type</code></td>
+<td><code>pointer</code>（<code>const void*</code>）</td>
+<td>指针值</td>
+</tr>
+<tr>
+<td><code>cstring_type</code> / <code>string_type</code></td>
+<td><code>string</code>（<code>const Char* data; size_t size</code>）</td>
+<td>视图，不拥有字符</td>
+</tr>
+<tr>
+<td><code>custom_type</code></td>
+<td><code>custom</code>（<code>void* value; 函数指针 format</code>）</td>
+<td>指向原对象的指针</td>
+</tr>
+<tr>
+<td>命名参数元数据</td>
+<td><code>named_args</code>（<code>const named_arg_info* data; size_t size</code>）</td>
+<td>指向名字表</td>
+</tr>
+</tbody>
+</table>
+<p>这张表解释了第 2 章那些关于生命周期的结论。标量参数被按值放进联合体，调用结束后不再依赖原变量；字符串只保存一个指针与长度；自定义类型只保存对象地址与 <code>format_custom&lt;T&gt;</code> 的实例化地址。<code>value</code> 的各个构造函数做类型转换：小整型升到 <code>int</code> 或 <code>unsigned</code>，字符串类调用 <code>to_string_view</code>，<code>format_as</code> 的结果递归构造成 <code>value</code>，非 <code>void</code> 的普通指针会在构造时触发 <code>static_assert</code>，而不是悄悄变成地址。</p>
+<p>联合体里那个 <code>custom_value</code> 的函数指针并不是泛型的 <code>std::function</code>。</p>
+<p>它没有捕获、没有类型擦除的 RTTI、也没有控制块分配；它只是指向一个 <code>void(void*, parse_context&amp;, Context&amp;)</code> 的静态函数。</p>
+<p>第 8 章已经解释过，这个函数内部知道 T 的类型，会构造 <code>formatter&lt;T&gt;</code> 并完成 <code>parse</code> 与 <code>format</code>。</p>
+<p>这种手工 vtable 的代价是每多一种自定义类型，二进制里就多一份 <code>format_custom&lt;T&gt;</code> 的实例化；它的收益是调度路径只有一个间接调用，且对象保持在原地址，不需要拷贝进参数数组。</p>
+<h2 id="sec-12-3-heading"><span class="anchor-inline" id="sec-12-3"></span><span class="secnum">12.3</span>format_arg_store 的两种长相</h2>
+<p><code>make_format_args</code> 返回的是 <code>detail::format_arg_store&lt;Context, NUM_ARGS, NUM_NAMED_ARGS, DESC&gt;</code>（<code>base.h:2343-2355</code>）。它只有一个成员 <code>args</code>，但成员类型按 <code>NUM_NAMED_ARGS == 0</code> 分成两种：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 12-1</span><span class="listing-caption">参数存储的类型选择</span><span class="listing-file">fmt/base.h（简化）</span></figcaption><pre tabindex="0"><code><span class="k">using</span><span class="w"> </span><span class="n">type</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">conditional_t</span><span class="o">&lt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">    </span><span class="n">NUM_NAMED_ARGS</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
+<span class="w">    </span><span class="n">arg_t</span><span class="o">&lt;</span><span class="n">Context</span><span class="p">,</span><span class="w"> </span><span class="n">NUM_ARGS</span><span class="o">&gt;</span><span class="p">[</span><span class="n">max_of</span><span class="o">&lt;</span><span class="kt">size_t</span><span class="o">&gt;</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="n">NUM_ARGS</span><span class="p">)],</span>
+<span class="w">    </span><span class="n">named_arg_store</span><span class="o">&lt;</span><span class="n">Context</span><span class="p">,</span><span class="w"> </span><span class="n">NUM_ARGS</span><span class="p">,</span><span class="w"> </span><span class="n">NUM_NAMED_ARGS</span><span class="p">,</span><span class="w"> </span><span class="n">DESC</span><span class="o">&gt;&gt;</span><span class="p">;</span>
+</code></pre></figure>
+<p>其中 <code>arg_t&lt;Context, NUM_ARGS&gt;</code> 又是条件类型：参数不超过 <code>max_packed_args</code> 时是 <code>value&lt;Context&gt;</code>，超过时是 <code>basic_format_arg&lt;Context&gt;</code>。<code>max_packed_args</code> 的值是 15（<code>62 / packed_arg_bits</code>，每项 4 位；<code>base.h:2277-2280</code>）。所以实际存在三种布局：</p>
+<ol>
+<li><strong>普通参数、≤ 15 个</strong>：一个 <code>value&lt;Context&gt;</code> 数组，每个值占联合体的大小；类型信息单独编码在 64 位 <code>DESC</code> 里。</li>
+<li><strong>普通参数、&gt; 15 个</strong>：一个 <code>basic_format_arg&lt;Context&gt;</code> 数组，每项包含一个值和一个 <code>type</code>，因为低 62 位放不下所有类型标签。</li>
+<li><strong>带命名参数</strong>：值数组前面多放一个 <code>value&lt;Context&gt;</code>，其中保存的是 <code>named_arg_value</code>（名字表指针与数量）；真正的参数从下标 1 开始。<code>named_arg_store</code> 用 <code>args[0] = {named_args, NUM_NAMED_ARGS}</code> 初始化头项，并把其余参数用同一个包按顺序放入。</li>
+</ol>
+<p>注意第三种布局里的 <code>named_args</code> 数组长度是 <code>NUM_NAMED_ARGS</code>，而 <code>args</code> 数组的成员类型是 <code>arg_t&lt;Context, NUM_ARGS&gt;</code>。</p>
+<p>在 packed 情况下，<code>named_arg_store</code> 的 <code>operator const arg_t*</code> 返回 <code>args + 1</code>，跳过元数据项；<code>basic_format_args</code> 的 <code>get_id</code> 则通过 <code>values_[-1].named_args</code> 找到它。</p>
+<p>这个负下标看起来不那么寻常，实际是存储布局里刻意留下的一格元数据空间，不是越界访问。</p>
+<p><code>NUM_NAMED_ARGS</code> 是在编译期由 <code>count_named_args&lt;T...&gt;()</code> 数出来的。</p>
+<p><code>named_arg&lt;T, Char&gt;</code> 是一个带有 <code>const Char* name</code> 与 <code>const T&amp; value</code> 的 <code>view</code>；<code>static_named_arg</code> 则把名字放在静态成员 <code>name</code> 里。</p>
+<p>构造 <code>named_arg_store</code> 时，<code>init_named_arg</code> 会记录每个命名参数在原始参数列表中的位置，并对 <code>named_arg_info&lt;Char&gt;</code> 数组做重复名字检查（<code>base.h:1072-1105</code>）。</p>
+<p>编译期检查器里的 <code>init_static_named_arg</code> 对静态名字做同样的事，所以拼错的静态名字可以在 <code>fstring</code> 构造时被发现；动态名字只能在运行时查表。</p>
+<h2 id="sec-12-4-heading"><span class="anchor-inline" id="sec-12-4"></span><span class="secnum">12.4</span>描述符的位运算</h2>
+<p><code>basic_format_args</code> 的 <code>desc_</code> 是一个 64 位无符号整数。低 62 位每 4 位放一个 <code>detail::type</code> 值，最高位 <code>is_unpacked_bit</code> 表示“参数太多，改用 basic_format_arg 数组”，次高位 <code>has_named_args_bit</code> 表示“有命名参数”。<code>encode_types&lt;Context, T...&gt;()</code> 用递归的移位把每个参数的类型枚举放进对应槽位：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 12-2</span><span class="listing-caption">三个参数的描述符计算</span><span class="listing-file">descriptor.cpp（手工推导）</span></figcaption><pre tabindex="0"><code><span class="c1">// 参数：int、const char*、double</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="c1">// type 值：int_type = 1，cstring_type = 12，double_type = 10</span>
+<span class="n">desc</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="p">(</span><span class="mi">12</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="mi">4</span><span class="p">)</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="p">(</span><span class="mi">10</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="mi">8</span><span class="p">)</span>
+<span class="w">     </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mi">192</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mi">2560</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2753</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mh">0x0AC1</span>
+</code></pre></figure>
+<p>运行时 <code>basic_format_args::type(index)</code> 取 <code>desc_ &gt;&gt; (index * 4) &amp; 0xF</code> 还原标签。</p>
+<p>如果最高位为 1，<code>get(id)</code> 直接读 <code>args_[id]</code> 的 <code>type_</code> 与 <code>value_</code>；否则用描述符里的标签构造一个临时 <code>basic_format_arg</code>，再从 <code>values_[id]</code> 复制值。</p>
+<p><code>get</code> 的返回类型 <code>format_arg</code> 是一个小的值对象（一个 <code>value&lt;Context&gt;</code> 加一个 <code>type</code>），而不是引用；所以 <code>ctx.arg(id)</code> 之后对它做什么都不会改到原存储。</p>
+<p><code>basic_format_args::max_size()</code> 在 packed 模式下返回 <code>max_packed_args</code>（15），在 unpacked 模式下返回 <code>desc_ &amp; ~is_unpacked_bit</code>，即参数数量。<code>get(id)</code> 对负下标会因 <code>unsigned(id)</code> 转换而落到范围之外，返回空参数；之后的 <code>visit</code> 会走 <code>monostate</code> 分支并报 <code>argument not found</code>。这说明参数下标检查不依赖前期的边界检查是否完整：即便跳过了解析器，取到空参数仍会被访问者识别。</p>
+<p><code>basic_format_args</code> 是一个视图，不是拥有者。它只有 <code>desc_</code> 和联合体里一个指向值数组或参数数组的指针，没有析构函数会去释放什么。它的构造函数有两种典型来源：从 <code>format_arg_store</code> 隐式构造（存储由调用者持有），以及从 <code>dynamic_format_arg_store</code> 的 <code>data()</code> 指针与数量构造（存储由动态仓库持有）。两个来源都要求底层存储活得足够久；前者通常只活一次调用，后者由使用者显式管理。</p>
+<h2 id="sec-12-5-heading"><span class="anchor-inline" id="sec-12-5"></span><span class="secnum">12.5</span>命名参数怎样被找到</h2>
+<p><code>basic_format_args::get_id(name)</code>（<code>base.h:2611-2620</code>）在有命名参数时取出 <code>named_arg_value</code>，遍历其中的 <code>named_arg_info</code> 数组，逐个比较名字，返回对应下标；找不到返回 -1。</p>
+<p>名字比较用 <code>basic_string_view</code> 的 <code>operator==</code>，长度与内容都要相等，不做 locale 或大小写折叠。</p>
+<p><code>get(name)</code> 再调用 <code>get(id)</code> 得到参数。<code>format_handler::on_arg_id(name)</code> 在运行期把 -1 转成 <code>argument not found</code> 错误；<code>format_string_checker</code> 的编译期版本则在静态名字表里做同样的查找，若名字来自动态 <code>fmt::arg</code> 且未能在编译期看到，就返回 -1 并允许后续运行时再查。</p>
+<p>名字表本身占用 <code>NUM_ARGS + 1</code> 数组后面的空间；在参数特别多时，这会让 <code>format_arg_store</code> 比“只有值”的版本更大。{fmt} 没有尝试把名字压缩成哈希或把查找变成 O(1)，因为格式化调用里的命名参数数量通常很小，线性扫描一次字符串比较的开销远小于构造哈希表的开销，而且实现简单、没有额外分配。这个选择与库整体的“小对象、栈上、少分配”风格一致。</p>
+<h2 id="sec-12-6-heading"><span class="anchor-inline" id="sec-12-6"></span><span class="secnum">12.6</span>dynamic_format_arg_store：需要活得更久时</h2>
+<p>临时调用中，<code>make_format_args</code> 的视图够用。要把一组参数存起来以后再格式化，例如先收集日志字段、再异步写入，或者在一个循环里反复用不同格式串格式化同一批值，就需要 <code>fmt::dynamic_format_arg_store&lt;fmt::format_context&gt;</code>（<code>args.h:74-214</code>）。</p>
+<p>它的成员有三类：</p>
+<ul>
+<li><code>std::vector&lt;basic_format_arg&lt;Context&gt;&gt; data_</code>：连续存放参数视图。带命名参数时，<code>data_[0]</code> 是名字表元数据，真正的参数从 <code>data_[1]</code> 开始。</li>
+<li><code>std::vector&lt;named_arg_info&lt;Char&gt;&gt; named_info_</code>：名字到下标的对应表；每次加入命名参数时重新分配。</li>
+<li><code>detail::dynamic_arg_list dynamic_args_</code>：一个由 <code>typed_node</code> 组成的单链表，节点里存放需要拥有的字符串、自定义对象副本或名字字符串。节点用 <code>std::unique_ptr</code> 串起来，<code>push</code> 时在头部新建，返回值引用在节点中保持稳定，即使后面继续 <code>push_back</code> 也不会移动。</li>
+</ul>
+<p><code>push_back(const T&amp;)</code> 先用 <code>need_copy&lt;T&gt;::value</code> 判断是否需要拥有副本。这个 trait 的规则（<code>args.h:81-97</code>）可以总结成：</p>
+<ul>
+<li>标量、字符串视图、<code>std::reference_wrapper</code> 只保存视图或值，不需要额外拥有；</li>
+<li><code>std::string</code>、C 字符串等拥有或指向字符的字符串类型会被复制成 <code>std::string</code> 节点；</li>
+<li>自定义类型的对象会被复制进一个 <code>typed_node&lt;T&gt;</code>，存储里保存指向这个副本的 <code>void*</code>。</li>
+</ul>
+<p>因此，同一个 <code>std::string</code> 参数在 <code>make_format_args</code> 里只被存成指向原字符串的视图；在 <code>dynamic_format_arg_store</code> 里却会在 <code>push_back</code> 时被复制一份。</p>
+<p><code>push_back(std::cref(str))</code> 是显式的引用版本，它要求类型能通过 <code>need_copy</code>，把参数保留为对原对象的引用，调用者要自己保证对象活得比 store 久。</p>
+<p><code>push_back(fmt::arg(name, value))</code> 连名字也复制，名字字符串由 <code>dynamic_args_</code> 拥有；之后即使原 <code>name</code> 变量离开作用域，查找仍然有效。</p>
+<p><code>dynamic_format_arg_store</code> 可以隐式转换为 <code>basic_format_args&lt;Context&gt;</code>：它把 <code>data_</code> 指针（带命名参数时跳过第一个元数据项）、<code>data_.size()</code> 与 <code>has_named</code> 标志传给 <code>basic_format_args</code> 的构造函数（<code>args.h:111-114</code>）。</p>
+<p>这个转换不复制任何东西；store 失效，转换得到的 <code>format_args</code> 也会失效。</p>
+<p><code>clear()</code> 会释放 <code>dynamic_args_</code> 的整条链表并清空两个 vector，这是它比普通 <code>format_args</code> 多的所有权管理。</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 12-3</span><span class="listing-caption">一个可以带出作用域的格式化参数仓库</span><span class="listing-file">dynamic-store.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;fmt/args.h&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;fmt/format.h&gt;</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;string&gt;</span>
+
+<span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="nf">build_message</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="o">&amp;</span><span class="w"> </span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">score</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">fmt</span><span class="o">::</span><span class="n">dynamic_format_arg_store</span><span class="o">&lt;</span><span class="n">fmt</span><span class="o">::</span><span class="n">format_context</span><span class="o">&gt;</span><span class="w"> </span><span class="n">args</span><span class="p">;</span>
+<span class="w">  </span><span class="n">args</span><span class="p">.</span><span class="n">push_back</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">cref</span><span class="p">(</span><span class="n">name</span><span class="p">));</span><span class="w">          </span><span class="c1">// 不复制名字，调用方保证生命周期</span>
+<span class="w">  </span><span class="n">args</span><span class="p">.</span><span class="n">push_back</span><span class="p">(</span><span class="n">fmt</span><span class="o">::</span><span class="n">arg</span><span class="p">(</span><span class="s">"score"</span><span class="p">,</span><span class="w"> </span><span class="n">score</span><span class="p">));</span><span class="w"> </span><span class="c1">// 标量按值保存，并且有名字</span>
+<span class="w">  </span><span class="n">args</span><span class="p">.</span><span class="n">push_back</span><span class="p">(</span><span class="n">fmt</span><span class="o">::</span><span class="n">arg</span><span class="p">(</span><span class="s">"tag"</span><span class="p">,</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="p">(</span><span class="s">"gold"</span><span class="p">)));</span><span class="w"> </span><span class="c1">// 字符串被拥有</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">vformat</span><span class="p">(</span><span class="s">"{} scored {score} [{tag}]"</span><span class="p">,</span><span class="w"> </span><span class="n">args</span><span class="p">);</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>上面代码里 <code>args</code> 在函数内活得比 <code>vformat</code> 长，<code>std::cref(name)</code> 引用的 <code>name</code> 在调用期间也有效，因此是安全的。若把 <code>args</code> 返回出去，<code>name</code> 的引用会在调用者那里悬垂；要返回就应让 store 也拥有它（直接 <code>push_back(name)</code>），或者返回已经格式化的字符串。</p>
+<h2 id="sec-12-7-heading"><span class="anchor-inline" id="sec-12-7"></span><span class="secnum">12.7</span>布局带来的几个实践结论</h2>
+<p>30 个参数的调用会走 unpacked 路径，每个参数多一个 <code>type</code>，描述符从“信息密集”变成只存数量；这不是错误，只是一条不同的分支。对性能敏感的热路径，参数数量无法压在 15 以内时，也不必刻意凑数：unpacked 分支仍是线性读取，只是每个参数多带一个类型标签。</p>
+<p>自定义类型的 <code>format_custom&lt;T&gt;</code> 每次格式化都会重新构造并解析 formatter；如果你有一个昂贵的 <code>formatter</code> 构造，或者同一个值要在同一个格式串下格式化很多次，<code>fmt::format_to</code> 一次调用不会复用解析结果；<code>FMT_COMPILE</code> 的节点则会在编译期把 <code>formatter&lt;T&gt;</code> 的状态固化下来（第 20 章）。动态存储只解决生命周期，不缓存格式化状态。</p>
+<p><code>fmt::format_args</code> 不能从函数返回。<code>basic_format_args</code> 的复制是浅拷贝，复制出来的视图仍指向原存储；你可以把它按值传给另一个函数，但不能延长存储本身的寿命。<code>fmt::make_format_args(args...)</code> 与 <code>fmt::dynamic_format_arg_store</code> 的差别不只是“模板与动态”之分：前者是<strong>借用的视图</strong>，后者是<strong>可拥有副本的仓库</strong>，这个区别决定了能否跨越作用域边界。</p>
+<h2 id="sec-12-u8-heading" class="unnumbered"><span class="anchor-inline" id="sec-12-u8"></span>本章小结</h2>
+<p><code>detail::type</code> 给内置类别编号，<code>value&lt;Context&gt;</code> 用联合体保存标量、字符串视图或自定义函数句柄；<code>format_arg_store</code> 根据参数个数与是否有命名参数，在 packed 值数组和 unpacked 参数数组之间切换。描述符以 4 位一项保存 packed 类型，<code>basic_format_args</code> 以此实现按下标取参和按名字查找。<code>dynamic_format_arg_store</code> 用连续参数数组、名字表和链表节点提供拥有语义，复制字符串和自定义对象，而对字符串视图与 <code>reference_wrapper</code> 仍只保存引用。</p>
+<h2 id="sec-12-u9-heading" class="unnumbered"><span class="anchor-inline" id="sec-12-u9"></span>思考与练习</h2>
+<ol>
+<li>对参数 <code>(short, unsigned char, long, const char*, std::string_view)</code> 写出 <code>format_arg_store</code> 的每个 <code>type</code> 值。在 <code>int</code> 与 <code>long</code> 同宽的平台上，<code>long</code> 会映射成什么？</li>
+<li>手工计算 <code>(bool, float, std::string, void*)</code> 四个参数的描述符数值，并写出 <code>basic_format_args::type(2)</code> 的移位与掩码。</li>
+<li>用 <code>dynamic_format_arg_store</code> 保存一个局部 <code>std::string</code> 的引用与另一个局部字符串的副本，格式化一次后修改局部对象，再次格式化。哪一次输出会改变？解释 <code>push_back</code> 与 <code>push_back(std::cref(...))</code> 的差别。</li>
+<li>读 <code>named_arg_store</code> 的移动构造（<code>base.h:2327-2335</code>），说明为什么它要手动重设 <code>args[0]</code>，以及为什么拷贝构造被删除。</li>
+<li>为什么 16 个参数时描述符不再保存类型，而用 <code>basic_format_arg</code> 数组？如果强行把类型编码扩展到 64 位全用上，会丢掉哪两个元信息？</li>
+</ol>
+</div></article>

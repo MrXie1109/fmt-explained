@@ -1,0 +1,160 @@
+<article class="chapter" data-chapter="ch-31" data-part="part-3"><span class="anchor" id="ch-31"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART III / CHAPTER 31</span></div><div class="chapter-number" aria-hidden="true">31</div><div class="chapter-heading"><div class="chapter-kicker">第 31 章</div><h1 class="chapter-title"><span class="title-text">编译期计划：MINI_COMPILE</span></h1><p class="chapter-deck">不造节点树，也能让每一次重放跳过解析器：把格式串编译成一张 constexpr 指令表。</p></div><div class="objectives"><div class="objectives-label">本章目标 <span>OBJECTIVES</span></div><ul><li>用 fixed_string 类 NTTP 定义 &quot;...&quot;_mcf，并在编译期把格式串编译成 literal/field 指令表</li><li>实现建表、参数索引、动态说明符解析与运行期重放，并处理静态命名参数</li><li>比较运行期解析、仅校验、mini 计划与 {fmt} 节点树四种路径的成本与回退策略</li></ul></div></header><div class="chapter-body"><p>普通 <code>mini::format(&quot;{:&gt;8}&quot;, x)</code> 在编译期检查了格式串，可运行时仍然要从字符串里认字段、找冒号、解析 <code>&gt;8</code>。第 20 章看到 {fmt} 的 <code>FMT_COMPILE</code> 把每个字段变成一种节点类型，节点保存已解析的 <code>formatter</code>。mini 不打算复刻那一套节点模板；它采用一张更朴素的<strong>编译期计划</strong>：在编译期把格式串编译成一段 <code>literal</code> 与 <code>field</code> 的指令数组，运行时循环重放。它没有达到 {fmt} 的零类型擦除，但已经消除了运行期扫描，足以用来讲清“先编译再执行”的想法。</p>
+<h2 id="sec-31-1-heading"><span class="anchor-inline" id="sec-31-1"></span><span class="secnum">31.1</span>fixed_string 与 _mcf</h2>
+<p>计划的模板参数是 C++20 的类 NTTP <code>fixed_string</code>：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 31-1</span><span class="listing-caption">把格式串变成类型</span><span class="listing-file">mini/fmt.hpp</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="n">std</span><span class="o">::</span><span class="kt">size_t</span><span class="w"> </span><span class="n">N</span><span class="o">&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="k">struct</span><span class="w"> </span><span class="nc">fixed_string</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kt">char</span><span class="w"> </span><span class="n">data</span><span class="p">[</span><span class="n">N</span><span class="p">]{};</span>
+<span class="w">  </span><span class="k">constexpr</span><span class="w"> </span><span class="n">fixed_string</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="p">(</span><span class="o">&amp;</span><span class="n">s</span><span class="p">)[</span><span class="n">N</span><span class="p">])</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">for</span><span class="w"> </span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="kt">size_t</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="n">N</span><span class="p">;</span><span class="w"> </span><span class="o">++</span><span class="n">i</span><span class="p">)</span><span class="w"> </span><span class="n">data</span><span class="p">[</span><span class="n">i</span><span class="p">]</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">s</span><span class="p">[</span><span class="n">i</span><span class="p">];</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="k">static</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="kt">size_t</span><span class="w"> </span><span class="n">size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">N</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+<span class="p">};</span>
+
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="n">fixed_string</span><span class="w"> </span><span class="n">Fmt</span><span class="o">&gt;</span>
+<span class="k">struct</span><span class="w"> </span><span class="nc">compiled_format</span><span class="w"> </span><span class="p">{};</span>
+
+<span class="k">namespace</span><span class="w"> </span><span class="nn">literals</span><span class="w"> </span><span class="p">{</span>
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="n">fixed_string</span><span class="w"> </span><span class="n">Fmt</span><span class="o">&gt;</span>
+<span class="k">consteval</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="k">operator</span><span class="s">""</span><span class="n">_mcf</span><span class="p">()</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">compiled_format</span><span class="o">&lt;</span><span class="n">Fmt</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="p">{};</span><span class="w"> </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p><code>fixed_string</code> 的结构化类型要求所有非静态数据成员公开且不可变；<code>char data[N]</code> 满足，<code>size</code> 是静态的。<code>fixed_string</code> 的构造函数也必须是 <code>constexpr</code>，否则不能作为模板参数。<code>_mcf</code> 是带字符串字面量模板参数的 UDL，调用者写 <code>&quot;{}&quot;_mcf</code>；<code>mini::format(&quot;{}&quot;_mcf, 42)</code> 的重载是：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 31-2</span><span class="listing-caption">编译期格式化的两个入口</span><span class="listing-file">mini/fmt.hpp</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="n">fixed_string</span><span class="w"> </span><span class="n">Fmt</span><span class="p">,</span><span class="w"> </span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">Args</span><span class="o">&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="k">auto</span><span class="w"> </span><span class="n">format_to</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="o">&amp;</span><span class="w"> </span><span class="n">out</span><span class="p">,</span><span class="w"> </span><span class="n">compiled_format</span><span class="o">&lt;</span><span class="n">Fmt</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">Args</span><span class="o">&amp;&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">args</span><span class="p">)</span>
+<span class="w">    </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="o">&amp;</span><span class="p">;</span>
+
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="n">fixed_string</span><span class="w"> </span><span class="n">Fmt</span><span class="p">,</span><span class="w"> </span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">Args</span><span class="o">&gt;</span>
+<span class="k">auto</span><span class="w"> </span><span class="n">format</span><span class="p">(</span><span class="n">compiled_format</span><span class="o">&lt;</span><span class="n">Fmt</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">Args</span><span class="o">&amp;&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">args</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="p">;</span>
+</code></pre></figure>
+<p>这两个重载与接收 <code>format_string&lt;Args...&gt;</code> 的重载并存。编译器根据第二个实参的类型选择：普通字符串字面量会走 <code>format_string</code>，<code>&quot;...&quot;_mcf</code> 的对象类型是 <code>compiled_format&lt;Fmt&gt;</code>，走编译期计划。<code>_mcf</code> 的格式串必须写在源码里；把运行期变量硬塞进去无法构造 <code>compiled_format</code>，这时应退回普通 <code>format</code> 或 <code>runtime</code>。</p>
+<h2 id="sec-31-2-heading"><span class="anchor-inline" id="sec-31-2"></span><span class="secnum">31.2</span>compiled_plan 的形状</h2>
+<p>计划由若干个 <code>compiled_step</code> 组成：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 31-3</span><span class="listing-caption">一条指令要么是字面量，要么是一个字段</span><span class="listing-file">mini/fmt.hpp</span></figcaption><pre tabindex="0"><code><span class="k">struct</span><span class="w"> </span><span class="nc">compiled_step</span><span class="w"> </span><span class="p">{</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">  </span><span class="kt">bool</span><span class="w"> </span><span class="n">is_field</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">false</span><span class="p">;</span>
+<span class="w">  </span><span class="n">std</span><span class="o">::</span><span class="kt">size_t</span><span class="w"> </span><span class="n">literal_start</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
+<span class="w">  </span><span class="n">std</span><span class="o">::</span><span class="kt">size_t</span><span class="w"> </span><span class="n">literal_len</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
+<span class="w">  </span><span class="kt">int</span><span class="w"> </span><span class="n">arg_index</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">-1</span><span class="p">;</span>
+<span class="w">  </span><span class="n">format_specs</span><span class="w"> </span><span class="n">specs</span><span class="p">;</span>
+<span class="p">};</span>
+
+<span class="k">struct</span><span class="w"> </span><span class="nc">compiled_plan</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">std</span><span class="o">::</span><span class="n">array</span><span class="o">&lt;</span><span class="n">compiled_step</span><span class="p">,</span><span class="w"> </span><span class="mi">64</span><span class="o">&gt;</span><span class="w"> </span><span class="n">steps</span><span class="p">{};</span>
+<span class="w">  </span><span class="n">std</span><span class="o">::</span><span class="kt">size_t</span><span class="w"> </span><span class="n">count</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
+<span class="p">};</span>
+</code></pre></figure>
+<p>字面量步骤保存原格式串中的起止位置，运行时从 <code>Fmt.data + literal_start</code> 取字符；字段步骤保存实参下标与 <code>format_specs</code>。每个计划最多 64 步，超过会在编译期报 <code>format string is too long</code>，而不是运行期越界。<code>specs</code> 里的动态宽度/精度仍然用参数下标保存；<code>build_plan</code> 已经把名字与数字 id 通过 <code>compile_checker</code> 解析成下标，因此计划与运行时 <code>vformat_to</code> 执行的是同一套 <code>parse_specs</code>，只是不再看原格式串做解析。</p>
+<p><code>build_plan&lt;Args...&gt;(fmt)</code> 是一个 <code>constexpr</code> 函数。</p>
+<p>它有一个 <code>compile_checker&lt;Args...&gt;</code>，做与编译期检查相同的名字/下标/类型校验；它另外维护 <code>plan.count</code> 与 <code>literal_start</code>，在扫描时把字面量段与字段记录进数组。</p>
+<p>对 <code>{{</code> 与 <code>}}</code> 转义，<code>build_plan</code> 不把它们当字段，而是记录成只包含其中一个花括号的 <code>literal</code> 步骤：转义可能让源文本长度与输出长度不同，计划无法只用一个连续的 <code>[start,len)</code> 表示所有情况，所以需要在 <code>{</code>/<code>}</code> 的两字符处切开。</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 31-4</span><span class="listing-caption">build_plan 的关键分支（简化）</span><span class="listing-file">mini/fmt.hpp</span></figcaption><pre tabindex="0"><code><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">c</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="sc">'{'</span><span class="p">)</span><span class="w"> </span><span class="p">{</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">下一个也是</span><span class="w"> </span><span class="sc">'{'</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="n">add_literal</span><span class="p">(</span><span class="n">literal_start</span><span class="p">,</span><span class="w"> </span><span class="n">pos</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">literal_start</span><span class="p">);</span>
+<span class="w">    </span><span class="n">add_literal</span><span class="p">(</span><span class="n">pos</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="p">);</span><span class="w">       </span><span class="c1">// 只输出第二个 '{'</span>
+<span class="w">    </span><span class="n">pos</span><span class="w"> </span><span class="o">+=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span><span class="w"> </span><span class="n">literal_start</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">pos</span><span class="p">;</span><span class="w"> </span><span class="k">continue</span><span class="p">;</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="n">add_literal</span><span class="p">(</span><span class="n">literal_start</span><span class="p">,</span><span class="w"> </span><span class="n">pos</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">literal_start</span><span class="p">);</span>
+<span class="w">  </span><span class="o">++</span><span class="n">pos</span><span class="p">;</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">parse_arg_id</span><span class="p">(</span><span class="n">fmt</span><span class="p">,</span><span class="w"> </span><span class="n">pos</span><span class="p">,</span><span class="w"> </span><span class="n">checker</span><span class="p">);</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">checker</span><span class="p">.</span><span class="n">kind_at</span><span class="p">(</span><span class="n">id</span><span class="p">)</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="n">arg_kind</span><span class="o">::</span><span class="n">custom</span><span class="p">)</span><span class="w"> </span><span class="n">checker</span><span class="p">.</span><span class="n">fail</span><span class="p">(...);</span>
+<span class="w">  </span><span class="n">format_specs</span><span class="w"> </span><span class="n">specs</span><span class="p">;</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">fmt</span><span class="p">[</span><span class="n">pos</span><span class="p">]</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="sc">':'</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="o">++</span><span class="n">pos</span><span class="p">;</span>
+<span class="w">    </span><span class="n">parse_specs</span><span class="p">(</span><span class="n">fmt</span><span class="p">,</span><span class="w"> </span><span class="n">pos</span><span class="p">,</span><span class="w"> </span><span class="n">specs</span><span class="p">,</span><span class="w"> </span><span class="n">checker</span><span class="p">.</span><span class="n">kind_at</span><span class="p">(</span><span class="n">id</span><span class="p">),</span><span class="w"> </span><span class="n">checker</span><span class="p">);</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">fmt</span><span class="p">[</span><span class="n">pos</span><span class="p">]</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="sc">'}'</span><span class="p">)</span><span class="w"> </span><span class="n">checker</span><span class="p">.</span><span class="n">fail</span><span class="p">(</span><span class="s">"invalid format string"</span><span class="p">);</span>
+<span class="w">  </span><span class="o">++</span><span class="n">pos</span><span class="p">;</span>
+<span class="w">  </span><span class="n">add_field</span><span class="p">(</span><span class="n">id</span><span class="p">,</span><span class="w"> </span><span class="n">specs</span><span class="p">);</span>
+<span class="w">  </span><span class="n">literal_start</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">pos</span><span class="p">;</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>如果格式串里有 <code>{{{0}}}</code> 这种转义与字段混合的情况，<code>literal_start</code> 与 <code>pos</code> 的推进需要特别小心：<code>{{</code> 生成一个 literal 步骤后，紧接着的 <code>{0}</code> 会 flush 长度为零的文本并生成 field；随后 <code>}}</code> 生成另一个 literal 步骤。</p>
+<p>最终的 <code>plan</code> 里只包含确实要输出的字符与字段，不含原始语法符号。编译器会把 <code>build_plan</code> 的结果作为 <code>constexpr</code> 局部变量；优化后的代码里通常只剩对这些常量步骤的展开，但这一步是否完全消除循环取决于优化器，mini 并不承诺与手写代码同等的代码生成质量。</p>
+<h2 id="sec-31-3-heading"><span class="anchor-inline" id="sec-31-3"></span><span class="secnum">31.3</span>重放：没有扫描，仍有类型擦除</h2>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 31-5</span><span class="listing-caption">计划重放的核心循环</span><span class="listing-file">mini/fmt.hpp</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="n">fixed_string</span><span class="w"> </span><span class="n">Fmt</span><span class="o">&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="k">auto</span><span class="w"> </span><span class="n">vformat_compiled_to</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="o">&amp;</span><span class="w"> </span><span class="n">out</span><span class="p">,</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">compiled_plan</span><span class="o">&amp;</span><span class="w"> </span><span class="n">plan</span><span class="p">,</span>
+<span class="w">                         </span><span class="k">const</span><span class="w"> </span><span class="n">args_view</span><span class="o">&amp;</span><span class="w"> </span><span class="n">args</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="o">&amp;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">for</span><span class="w"> </span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="kt">size_t</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="n">plan</span><span class="p">.</span><span class="n">count</span><span class="p">;</span><span class="w"> </span><span class="o">++</span><span class="n">i</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">const</span><span class="w"> </span><span class="n">compiled_step</span><span class="o">&amp;</span><span class="w"> </span><span class="n">step</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">plan</span><span class="p">.</span><span class="n">steps</span><span class="p">[</span><span class="n">i</span><span class="p">];</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">step</span><span class="p">.</span><span class="n">is_field</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="n">format_specs</span><span class="w"> </span><span class="n">specs</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">step</span><span class="p">.</span><span class="n">specs</span><span class="p">;</span>
+<span class="w">      </span><span class="n">resolve_dynamic_specs</span><span class="p">(</span><span class="n">specs</span><span class="p">,</span><span class="w"> </span><span class="n">args</span><span class="p">);</span>
+<span class="w">      </span><span class="n">format_builtin</span><span class="p">(</span><span class="n">out</span><span class="p">,</span><span class="w"> </span><span class="n">args</span><span class="p">.</span><span class="n">get</span><span class="p">(</span><span class="n">step</span><span class="p">.</span><span class="n">arg_index</span><span class="p">),</span><span class="w"> </span><span class="n">specs</span><span class="p">);</span>
+<span class="w">    </span><span class="p">}</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="n">out</span><span class="p">.</span><span class="n">append</span><span class="p">(</span><span class="n">Fmt</span><span class="p">.</span><span class="n">data</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="n">step</span><span class="p">.</span><span class="n">literal_start</span><span class="p">,</span><span class="w"> </span><span class="n">step</span><span class="p">.</span><span class="n">literal_len</span><span class="p">);</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">out</span><span class="p">;</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>这张计划在进入循环之前已经把每个字段的“参数下标 + 规格”固定下来，所以循环内部没有 <code>parse_arg_id</code>、<code>parse_specs</code>、模板指针数组之类的解析工作。</p>
+<p>它仍有 <code>format_builtin</code> 的运行时 <code>switch</code>、仍有 <code>arg_view</code> 的类型标签、仍有动态宽度/精度的查找；这就是为什么 mini 的计划远不如 {fmt} 的节点树快——{fmt} 的 <code>spec_field</code> 在编译期已经选定了 <code>formatter&lt;T&gt;</code> 实例并把它作为对象保存下来，很多分派可以被内联与常量传播消掉；mini 的计划到运行期才拿 <code>arg_view</code> 决定用哪个 writer。</p>
+<p>尽管如此，计划仍比运行期解析快。在作者的这台机器（GCC 15.2、<code>-O2</code>、Windows x86-64）上，100 万次循环中格式化 <code>{:&gt;8}</code> 的整数，<code>mini::format</code> 的普通字面量路径约 50.7 ns/次，<code>_mcf</code> 计划约 38.5 ns/次；同一程序里 {fmt} 的运行期 <code>fmt::format</code> 约为 58.0 ns/次、<code>FMT_COMPILE</code> 约 30.8 ns/次。</p>
+<p>对 <code>{:.4f}</code> 的 double，mini 计划从约 84.5 ns/次降到 68.5 ns/次，而 {fmt} 编译期节点约 60.4 ns/次。</p>
+<p>这是单次、单机、包含 <code>std::string</code> 返回分配的观察，误差与 CPU 状态、库版本有关，不能当作跨平台结论；但它展示了相对关系：解析省掉了一部分时间，类型擦除与 writer 仍然要付。</p>
+<h2 id="sec-31-4-heading"><span class="anchor-inline" id="sec-31-4"></span><span class="secnum">31.4</span>回退：哪些情况用不上计划</h2>
+<p><code>format_to(std::string&amp;, compiled_format&lt;Fmt&gt;, Args&amp;&amp;...)</code> 在编译期先判断两件事：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 31-6</span><span class="listing-caption">不支持的自定义类型与运行期名字直接回退</span><span class="listing-file">mini/fmt.hpp</span></figcaption><pre tabindex="0"><code><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="n">has_runtime_named_args</span><span class="o">&lt;</span><span class="n">Args</span><span class="p">...</span><span class="o">&gt;</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="n">has_custom_args</span><span class="o">&lt;</span><span class="n">Args</span><span class="p">...</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">{</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">  </span><span class="n">vformat_to</span><span class="p">(</span><span class="n">out</span><span class="p">,</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">string_view</span><span class="p">(</span><span class="n">Fmt</span><span class="p">.</span><span class="n">data</span><span class="p">,</span><span class="w"> </span><span class="n">Fmt</span><span class="p">.</span><span class="n">size</span><span class="p">),</span><span class="w"> </span><span class="n">store</span><span class="p">.</span><span class="n">view</span><span class="p">());</span>
+<span class="p">}</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">constexpr</span><span class="w"> </span><span class="n">compiled_plan</span><span class="w"> </span><span class="n">plan</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">build_plan</span><span class="o">&lt;</span><span class="n">Args</span><span class="p">...</span><span class="o">&gt;</span><span class="p">(...);</span>
+<span class="w">  </span><span class="n">vformat_compiled_to</span><span class="o">&lt;</span><span class="n">Fmt</span><span class="o">&gt;</span><span class="p">(</span><span class="n">out</span><span class="p">,</span><span class="w"> </span><span class="n">plan</span><span class="p">,</span><span class="w"> </span><span class="n">store</span><span class="p">.</span><span class="n">view</span><span class="p">());</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p><code>has_custom_args</code> 表示参数包里至少有一个 <code>arg_kind::custom</code>。</p>
+<p>mini 的计划不支持自定义 formatter：<code>format_specs</code> 的通用状态描述不了用户的说明符，计划中也放不下一个已经解析的 <code>formatter&lt;T&gt;</code> 对象。</p>
+<p><code>has_runtime_named_args</code> 表示 <code>mini::arg</code> 的运行时名字存在，<code>build_plan</code> 无法在编译期查名字表。</p>
+<p>两条都会回退到普通 <code>vformat_to</code>：语义不变，但失去了编译期计划的加速。静态命名参数（<code>_a</code>）可以正常建计划：名字在类型里，<code>compile_checker</code> 能解析，计划保存它们的实际下标。</p>
+<p>回退是显式、可预测的，文档与第 32 章都列出了它。</p>
+<p>另一个值得注意的限制是 <code>_mcf</code> 的格式串大小与字段数量。<code>compiled_plan</code> 固定 64 步，<code>fixed_string</code> 的长度由模板参数编码；过长的字面量会显著增加模板参数长度与编译时间。这与 {fmt} 的 <code>FMT_COMPILE</code> 一样，是针对热点调用点的工具，而不是给每个字符串都加后缀的全局变换。</p>
+<h2 id="sec-31-5-heading"><span class="anchor-inline" id="sec-31-5"></span><span class="secnum">31.5</span>与 FMT_COMPILE 的比较</h2>
+<table>
+<thead>
+<tr>
+<th>维度</th>
+<th>mini 的 <code>_mcf</code> 计划</th>
+<th>{fmt} 的 <code>FMT_COMPILE</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>模板形态</td>
+<td><code>compiled_format&lt;fixed_string&gt;</code>，运行时接收计划</td>
+<td>节点类型 <code>text</code>/<code>field</code>/<code>spec_field</code>/<code>concat</code>，解析结果成为类型</td>
+</tr>
+<tr>
+<td>说明符状态</td>
+<td><code>compiled_step</code> 中保存 <code>format_specs</code></td>
+<td><code>spec_field</code> 保存已解析的 <code>formatter&lt;T,Char&gt;</code> 对象</td>
+</tr>
+<tr>
+<td>参数访问</td>
+<td>运行时 <code>args_view</code> + <code>format_builtin</code> 标签分派</td>
+<td>模板参数 <code>get&lt;N&gt;</code> 直接取值，writer 可内联</td>
+</tr>
+<tr>
+<td>自定义 formatter</td>
+<td>不支持，回退运行时</td>
+<td>支持（静态已知的前提下）</td>
+</tr>
+<tr>
+<td>运行期命名参数</td>
+<td>不支持计划，回退运行时</td>
+<td>无说明符的名字可生成 <code>runtime_named_field</code>；带说明符时回退</td>
+</tr>
+<tr>
+<td>代码生成与调试</td>
+<td>容易读懂；生成的机器码依赖优化器</td>
+<td>类型节点深、调试更难，但更贴近最优代码</td>
+</tr>
+<tr>
+<td>二进制体积</td>
+<td>每个 <code>(Fmt, Args...)</code> 组合实例化一份计划与重放</td>
+<td>每字段有节点类型与 formatter 状态，通常更大</td>
+</tr>
+</tbody>
+</table>
+<p>mini 的计划更像是“提前算好的格式蓝图”，{fmt} 的节点是按类型特化的可执行片段。两者都对“编译期把格式串解析好”这个核心想法做了具体回答，但可达到的性能上限与支持的特性范围不同。理解这点，再回看第 20 章的 <code>spec_field</code>，会更清楚 {fmt} 为什么要在节点里保存 formatter，而不是像 mini 一样只在计划里保存规格。</p>
+<h2 id="sec-31-u6-heading" class="unnumbered"><span class="anchor-inline" id="sec-31-u6"></span>本章小结</h2>
+<p><code>_mcf</code> 通过 <code>fixed_string</code> 把格式串编码成类型，在编译期用 <code>build_plan</code> 把它变成一张由 literal/field 步骤组成的 <code>compiled_plan</code>；重放时用 <code>args_view</code> 取值、<code>format_specs</code> 与 writer 输出，无需扫描格式串。它支持静态命名参数、动态宽度/精度与内置类型，不支持自定义 formatter 与运行期命名参数并回退到普通运行时路径。它不消除类型擦除与 writer 分派，因此性能低于 {fmt} 的节点树；它的价值在于实现短、易检查，并向读者展示了“编译期解析、运行期重放”的中间形态。</p>
+<h2 id="sec-31-u7-heading" class="unnumbered"><span class="anchor-inline" id="sec-31-u7"></span>思考与练习</h2>
+<ol>
+<li>为 <code>build_plan</code> 添加一个字段数量上限的可配置模板参数，并在 <code>compiled_plan</code> 使用 <code>std::array</code> 时使上限为 0 也能编译。对 64、128、256 三个上限分别测量头文件编译时间。</li>
+<li>把 <code>compiled_step</code> 的 <code>is_field</code> 改成 <code>enum class step_kind { literal, field }</code>，说明这样改对可读性与分支预测有何影响。为什么 C++ 的 <code>bool</code> 有时在小结构里比其他选择更紧凑？</li>
+<li>尝试把最小范围内的自定义 formatter（如 <code>point</code>）加入计划。需要怎样在计划里保存解析后的状态？能否把 <code>formatter&lt;point&gt;</code> 作为模板参数交给 <code>compiled_step</code>？比较两种做法的简单性与可支持语法。</li>
+<li>写一个程序只使用 <code>_mcf</code>、不带 <code>std::string</code> 返回分配（追加到复用的 <code>std::string</code>），对 1000 万个整数格式化。再改用普通 <code>mini::format</code> 与 {fmt} 的 <code>FMT_COMPILE</code> 作对照，记录你的平台上的数字。</li>
+<li>读 <code>has_runtime_named_args</code> 与 <code>has_custom_args</code> 的组合。能否只回退“不支持的那个字段”，其余字段仍用计划？在程序里需要怎样的混合计划结构？先写出类型草图，不必实现。</li>
+</ol>
+</div></article>

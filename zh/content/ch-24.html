@@ -1,0 +1,143 @@
+<article class="chapter" data-chapter="ch-24" data-part="part-3"><span class="anchor" id="ch-24"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART III / CHAPTER 24</span></div><div class="chapter-number" aria-hidden="true">24</div><div class="chapter-heading"><div class="chapter-kicker">第 24 章</div><h1 class="chapter-title"><span class="title-text">参数仓库：类型擦除的抽屉</span></h1><p class="chapter-deck">用一个枚举标签、一个值和一组访问函数，让运行时格式化不再知道原始类型。</p></div><div class="objectives"><div class="objectives-label">本章目标 <span>OBJECTIVES</span></div><ul><li>实现 mini::arg_view、类型标签与值联合，并让 format_builtin 按标签分派</li><li>实现 arg_store&lt;Args...&gt;，理解引用语义和临时值生命周期</li><li>为内置类型建立映射规则，并处理 char、bool 与指针的特殊性</li></ul></div></header><div class="chapter-body"><p>解析器拿到参数下标后，需要把它换成一个值。运行期见到的值已经失去了原始类型：<code>int</code>、<code>unsigned</code>、<code>bool</code>、<code>float</code> 各自住在同一个联合体的不同成员里，字符串是视图，自定义类型是一个对象地址加一个函数指针。这一章看 mini 怎样构造、保存和取出这些视图，并与 {fmt} 的 <code>value&lt;Context&gt;</code>、<code>format_arg_store</code> 做一次逐项对照。</p>
+<h2 id="sec-24-1-heading"><span class="anchor-inline" id="sec-24-1"></span><span class="secnum">24.1</span>标签与五个抽屉</h2>
+<p>mini 的 <code>arg_kind</code> 有 <code>sint</code>、<code>uint</code>、<code>floating</code>、<code>boolean</code>、<code>character</code>、<code>cstring</code>、<code>string</code>、<code>pointer</code>、<code>custom</code> 以及表示不支持或尚未初始化的 <code>none</code>/<code>invalid</code>。</p>
+<p>它把许多宽度合并进了 <code>sint</code>/<code>uint</code>，把 <code>float</code>/<code>double</code>/<code>long double</code> 都归到 <code>floating</code>，用额外的 <code>float_rank</code> 记录原始宽度。</p>
+<p><code>detail</code> 层的格式化逻辑仍要知道是 32、64 还是 80 位浮点，因为最短往返表示会不同；<code>arg_kind</code> 本身只回答“要不要按浮点规则解析说明符”。</p>
+<p>映射由 <code>kind_of&lt;T&gt;()</code> 完成。它的优先级很重要：先看是不是 named 包装（是则用 <code>unwrap_named_t</code> 拿到内部值再映射），然后依次检查 bool、char、整型、float/double/long double、字符数组、<code>std::string</code>/<code>std::string_view</code>、指针、<code>nullptr_t</code>、枚举、最后才是自定义类型。</p>
+<p>顺序错了会出两种错：<code>char</code> 落在整型里，默认输出会变成数字；<code>std::string</code> 若先被当成可转换到 <code>std::string_view</code> 的自定义类型，就会试图找 <code>formatter&lt;std::string&gt;</code> 而不是走内置字符串。</p>
+<p>mini 用显式的类型判断避开了这些坑，代价是不能再通过给字符串类写一个 <code>to_string_view</code> 来自动适配。</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 24-1</span><span class="listing-caption">映射逻辑的骨架</span><span class="listing-file">mini/fmt.hpp 的 kind_of&lt;T&gt;()（简化）</span></figcaption><pre tabindex="0"><code><span class="k">using</span><span class="w"> </span><span class="n">U</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">remove_cvref_t</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;</span><span class="p">;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="n">is_named_arg_v</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="n">kind_of</span><span class="o">&lt;</span><span class="n">unwrap_named_t</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;&gt;</span><span class="p">();</span>
+<span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">is_same_v</span><span class="o">&lt;</span><span class="n">U</span><span class="p">,</span><span class="w"> </span><span class="kt">bool</span><span class="o">&gt;</span><span class="p">)</span><span class="w">   </span><span class="k">return</span><span class="w"> </span><span class="n">arg_kind</span><span class="o">::</span><span class="n">boolean</span><span class="p">;</span>
+<span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">is_same_v</span><span class="o">&lt;</span><span class="n">U</span><span class="p">,</span><span class="w"> </span><span class="kt">char</span><span class="o">&gt;</span><span class="p">)</span><span class="w">   </span><span class="k">return</span><span class="w"> </span><span class="n">arg_kind</span><span class="o">::</span><span class="n">character</span><span class="p">;</span>
+<span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">is_integral_v</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;</span><span class="p">)</span><span class="w">     </span><span class="k">return</span><span class="w"> </span><span class="kt">signed</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="n">sint</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">uint</span><span class="p">;</span>
+<span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="n">is_floating</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;</span><span class="p">)</span><span class="w">            </span><span class="k">return</span><span class="w"> </span><span class="n">arg_kind</span><span class="o">::</span><span class="n">floating</span><span class="p">;</span>
+<span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="n">is_char_array</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;::</span><span class="n">value</span><span class="p">)</span><span class="w">   </span><span class="k">return</span><span class="w"> </span><span class="n">arg_kind</span><span class="o">::</span><span class="n">cstring</span><span class="p">;</span>
+<span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="n">is_string</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;</span><span class="p">)</span><span class="w">              </span><span class="k">return</span><span class="w"> </span><span class="n">arg_kind</span><span class="o">::</span><span class="n">string</span><span class="p">;</span>
+<span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">is_pointer_v</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="kt">char</span><span class="w"> </span><span class="n">pointer</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="n">cstring</span><span class="p">;</span>
+<span class="w">  </span><span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="kt">void</span><span class="w"> </span><span class="n">pointer</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="n">pointer</span><span class="p">;</span>
+<span class="w">  </span><span class="k">else</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="n">invalid</span><span class="p">;</span>
+<span class="p">}</span>
+<span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="k">constexpr</span><span class="w"> </span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">is_enum_v</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;</span><span class="p">)</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="n">kind_of</span><span class="o">&lt;</span><span class="n">std</span><span class="o">::</span><span class="n">underlying_type_t</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;&gt;</span><span class="p">();</span>
+<span class="k">else</span><span class="w">                                          </span><span class="k">return</span><span class="w"> </span><span class="n">arg_kind</span><span class="o">::</span><span class="n">custom</span><span class="p">;</span>
+</code></pre></figure>
+<p>枚举被映射到底层整型，这一点宽容度比 {fmt} 的某些版本高：不写 <code>format_as</code>，<code>enum class color { red = 1 }</code> 的 <code>red</code> 也会显示为数字。它适合教学里“枚举就是小整数”的直觉，但生产库应当把它当成一个明确选择：{fmt} 的 <code>format_as</code> 可以为枚举选择更有意义的名字或底层类型，mini 则少了那层扩展。</p>
+<h2 id="sec-24-2-heading"><span class="anchor-inline" id="sec-24-2"></span><span class="secnum">24.2</span>arg_view 与 arg_store</h2>
+<p><code>arg_view</code> 是带标签的联合体。<code>arg_view::from(const T&amp;)</code> 是生成它的唯一工厂，通常把值放进联合体：</p>
+<ul>
+<li>整型与浮点直接写入成员，浮点写 <code>float_rank</code>；</li>
+<li><code>const char*</code> 与字符数组写入 <code>cstring</code> 指针：数组会退化为指向首字符的指针，长度信息在这里丢失；</li>
+<li><code>std::string</code>、<code>std::string_view</code> 写入 <code>string</code> 成员，保存 data 与 size；</li>
+<li><code>void*</code>/<code>nullptr</code> 写入 <code>pointer</code>；</li>
+<li>自定义类型写入 <code>custom = {&amp;x, &amp;format_custom_impl&lt;U&gt;}</code>。</li>
+</ul>
+<p>这个长度丢失的后果要说清楚：因为字符串字面量末尾有终止符，这在字面量上没问题；如果传进来的是一个没有终止符的 <code>char[N]</code> 局部数组，输出会越界读，直到遇到零。{fmt} 区分 <code>Char[N]</code> 与 <code>Char*</code>，对前者可以保存已知长度。mini 这里是能力缺口，应当在文档或测试中明确：低配版只保证以空字符结尾的 C 字符串安全。第 32 章的差异表会列出这一条。</p>
+<p><code>arg_store&lt;Args...&gt;</code> 把每个实参推进数组。它先把每个位置的 <code>name_entry</code> 写出来（非命名位置的名字为空串），然后展开折叠表达式调用 <code>push_arg</code>。顺序由包展开保证从左到右；这一点和 {fmt} 用 <code>FMT_APPLY_VARIADIC</code> 的原因一样，指定实参的格式化顺序必须是确定的。</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 24-2</span><span class="listing-caption">arg_store 的构造与视图</span><span class="listing-file">mini/fmt.hpp</span></figcaption><pre tabindex="0"><code><span class="n">std</span><span class="o">::</span><span class="n">array</span><span class="o">&lt;</span><span class="n">arg_view</span><span class="p">,</span><span class="w"> </span><span class="n">N</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="mi">0</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">N</span><span class="o">&gt;</span><span class="w"> </span><span class="n">values_</span><span class="p">{};</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="n">std</span><span class="o">::</span><span class="n">array</span><span class="o">&lt;</span><span class="n">name_entry</span><span class="p">,</span><span class="w"> </span><span class="n">N</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="mi">0</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">N</span><span class="o">&gt;</span><span class="w"> </span><span class="n">names_</span><span class="p">{};</span>
+<span class="n">std</span><span class="o">::</span><span class="kt">size_t</span><span class="w"> </span><span class="n">count_</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
+
+<span class="k">explicit</span><span class="w"> </span><span class="n">arg_store</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">Args</span><span class="o">&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">args</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">init_names</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">index_sequence_for</span><span class="o">&lt;</span><span class="n">Args</span><span class="p">...</span><span class="o">&gt;</span><span class="p">{},</span><span class="w"> </span><span class="n">args</span><span class="p">...);</span>
+<span class="w">  </span><span class="p">(</span><span class="n">push_arg</span><span class="p">(</span><span class="n">args</span><span class="p">),</span><span class="w"> </span><span class="p">...);</span>
+<span class="p">}</span>
+<span class="n">args_view</span><span class="w"> </span><span class="n">view</span><span class="p">()</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">{</span><span class="n">values_</span><span class="p">.</span><span class="n">data</span><span class="p">(),</span><span class="w"> </span><span class="n">count_</span><span class="p">,</span><span class="w"> </span><span class="n">names_</span><span class="p">.</span><span class="n">data</span><span class="p">(),</span><span class="w"> </span><span class="n">N</span><span class="p">};</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p><code>args_view</code> 是纯视图：一个 <code>values</code> 指针、参数个数、一个名字表指针与其长度。<code>get(id)</code> 检查下界后返回值引用，<code>get_id(name)</code> 线性扫描名字表。它不拥有任何东西，<code>make_args(args...)</code> 返回的 <code>arg_store</code> 如果随完整表达式结束而销毁，<code>args_view</code> 也就失效了；这一点与第 12 章的 {fmt} 完全相同。</p>
+<h2 id="sec-24-3-heading"><span class="anchor-inline" id="sec-24-3"></span><span class="secnum">24.3</span>与 {fmt} 的布局差异</h2>
+<p>把 mini 的 <code>arg_store</code> 与 {fmt} 的 <code>format_arg_store</code> 并排看，会看到哪些“优化”被有意省略了：</p>
+<table>
+<thead>
+<tr>
+<th>方面</th>
+<th>mini::fmt</th>
+<th>{fmt} 12.2.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>参数个数与类型信息</td>
+<td>每项一个 <code>arg_view</code>，自带 <code>kind</code></td>
+<td>packed 描述符压缩标签；超过 15 个才退化为每项带标签</td>
+</tr>
+<tr>
+<td>整型宽度</td>
+<td>统一 <code>long long</code> / <code>unsigned long long</code></td>
+<td>保留 32/64/128 位对应标签，减少转换</td>
+</tr>
+<tr>
+<td>浮点宽度</td>
+<td>统一存 <code>long double</code>，另记 <code>float_rank</code></td>
+<td>分别存 float/double/long double 成员</td>
+</tr>
+<tr>
+<td>字符串与字符数组</td>
+<td>都成为 cstring 或 string_view；字符数组经指针衰减</td>
+<td>区分 C 字符串与字符串视图，字符数组有已知长度</td>
+</tr>
+<tr>
+<td>命名参数</td>
+<td>每项一格名字（空或有效），线性扫描</td>
+<td>参数数组前额外一格，名字表单独连续存</td>
+</tr>
+<tr>
+<td>动态仓库</td>
+<td>每个参数一个堆节点，拥有全部字符串与自定义对象</td>
+<td>类似但支持 <code>reference_wrapper</code> 的借用语义</td>
+</tr>
+<tr>
+<td>不可格式化类型</td>
+<td><code>static_assert</code> 在 <code>formatter_check</code></td>
+<td>SFINAE 后进入 <code>type_is_unformattable_for</code> 诊断</td>
+</tr>
+</tbody>
+</table>
+<p>这些差异并不是说 {fmt} 的每一项都是性能所必需。mini 的 <code>arg_view</code> 每一项都有一个指针大小的标签，参数很多时比 packed 描述符占更多内存；但它的解析与 writer 更短，编译也更快。作为教学实现，用显式的标签换来“看代码就能知道运行时有哪些分支”是可接受的取舍。</p>
+<h2 id="sec-24-4-heading"><span class="anchor-inline" id="sec-24-4"></span><span class="secnum">24.4</span>自定义类型的地址</h2>
+<p><code>arg_view::from</code> 对自定义类型做的关键动作是设置 <code>custom.format</code>：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 24-3</span><span class="listing-caption">这是一条函数指针，不是虚函数表</span><span class="listing-file">mini/fmt.hpp</span></figcaption><pre tabindex="0"><code><span class="k">static_assert</span><span class="p">(</span><span class="n">formatter_check</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;::</span><span class="n">value</span><span class="p">,</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">              </span><span class="s">"mini::formatter&lt;T&gt; is not specialized for this type"</span><span class="p">);</span>
+<span class="n">arg_view</span><span class="w"> </span><span class="n">a</span><span class="p">;</span>
+<span class="n">a</span><span class="p">.</span><span class="n">kind</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">arg_kind</span><span class="o">::</span><span class="n">custom</span><span class="p">;</span>
+<span class="n">a</span><span class="p">.</span><span class="n">value</span><span class="p">.</span><span class="n">custom</span><span class="p">.</span><span class="n">value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">&amp;</span><span class="n">x</span><span class="p">;</span>
+<span class="n">a</span><span class="p">.</span><span class="n">value</span><span class="p">.</span><span class="n">custom</span><span class="p">.</span><span class="n">format</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">&amp;</span><span class="n">format_custom_impl</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;</span><span class="p">;</span>
+<span class="k">return</span><span class="w"> </span><span class="n">a</span><span class="p">;</span>
+</code></pre></figure>
+<p><code>formatter_check&lt;U&gt;</code> 检查 <code>std::is_default_constructible_v&lt;formatter&lt;U&gt;&gt;</code>。主模板 <code>formatter&lt;T&gt;</code> 把默认构造删除，所以没有为 <code>U</code> 特化时这个条件为假，编译在这里停下，给出相对靠近调用点的消息。对每个自定义类型，<code>format_custom_impl&lt;U&gt;</code> 被实例化一份：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 24-4</span><span class="listing-caption">自定义类型在运行期的调用点</span><span class="listing-file">mini/fmt.hpp</span></figcaption><pre tabindex="0"><code><span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="w"> </span><span class="nc">T</span><span class="o">&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="kt">void</span><span class="w"> </span><span class="n">format_custom_impl</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="kt">void</span><span class="o">*</span><span class="w"> </span><span class="n">value</span><span class="p">,</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">string_view</span><span class="w"> </span><span class="n">spec</span><span class="p">,</span>
+<span class="w">                        </span><span class="n">format_context</span><span class="o">&amp;</span><span class="w"> </span><span class="n">ctx</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">using</span><span class="w"> </span><span class="n">U</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">remove_cvref_t</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;</span><span class="p">;</span>
+<span class="w">  </span><span class="n">formatter</span><span class="o">&lt;</span><span class="n">U</span><span class="o">&gt;</span><span class="w"> </span><span class="n">f</span><span class="p">;</span>
+<span class="w">  </span><span class="n">parse_context</span><span class="w"> </span><span class="nf">pc</span><span class="p">(</span><span class="n">spec</span><span class="p">);</span>
+<span class="w">  </span><span class="k">auto</span><span class="w"> </span><span class="n">it</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">f</span><span class="p">.</span><span class="n">parse</span><span class="p">(</span><span class="n">pc</span><span class="p">);</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">it</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="n">pc</span><span class="p">.</span><span class="n">end</span><span class="p">())</span><span class="w"> </span><span class="n">report_error</span><span class="p">(</span><span class="s">"invalid format specifier"</span><span class="p">);</span>
+<span class="w">  </span><span class="p">(</span><span class="kt">void</span><span class="p">)</span><span class="n">f</span><span class="p">.</span><span class="n">format</span><span class="p">(</span><span class="o">*</span><span class="k">static_cast</span><span class="o">&lt;</span><span class="k">const</span><span class="w"> </span><span class="n">U</span><span class="o">*&gt;</span><span class="p">(</span><span class="n">value</span><span class="p">),</span><span class="w"> </span><span class="n">ctx</span><span class="p">);</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>这里与 {fmt} 有一处值得注意的不同：<code>fmt::formatter</code> 的 <code>format</code> 成员在 fmt 里通常返回输出迭代器；mini 的 <code>format_context::out()</code> 返回 <code>std::string&amp;</code>，因此用户 formatter 的 <code>format</code> 返回 <code>std::string&amp;</code> 即可。</p>
+<p><code>format_custom_impl</code> 忽略返回值，但自定义 formatter 里最好按约定返回 <code>fmt::format_to(ctx.out(), ...)</code> 的结果。</p>
+<p>只要最终写出到了 <code>ctx.out()</code> 引用的字符串里，返回值不会被运行期引擎使用。</p>
+<p>另一个差异是自定义类型的 <code>parse</code> 不参与 <code>parse_specs</code> 的状态机。</p>
+<p>运行期在 <code>vformat_to</code> 里一发现 <code>arg.kind == custom</code>，就把冒号后的整段东西（由 <code>find_field_end</code> 按花括号匹配找出）作为 <code>std::string_view</code> 交给 formatter；对内置类型才调用 <code>parse_specs</code>。</p>
+<p>这避免了通用解析器对自定义语法乱做检查，但意味着 mini 的自定义 formatter 不能通过 <code>ctx</code> 读取其他实参，也不能像 {fmt} 那样用 <code>dynamic_format_specs</code> 做嵌套宽度。</p>
+<p>需要这种能力时，应参考第 17 章给 {fmt} 写 formatter 的方式，或者先给 mini 的 <code>format_context</code> 增加参数视图。</p>
+<h2 id="sec-24-5-heading"><span class="anchor-inline" id="sec-24-5"></span><span class="secnum">24.5</span>生命周期再确认</h2>
+<p>arg_view 中保存的字符串是 <code>std::string_view</code>，保存的自定义值是 <code>const void*</code>。在 <code>mini::format(&quot;{}&quot;, std::string(&quot;temporary&quot;))</code> 中，临时 <code>std::string</code> 的生命周期延续到这个完整表达式结束；<code>make_args</code> 返回的 <code>arg_store</code> 在函数体里使用，输出也在同一个表达式结束后才交给调用者。所以是安全的。下面则不安全：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 24-5</span><span class="listing-caption">把借用视图带出作用域</span><span class="listing-file">dangling-mini.cpp</span></figcaption><pre tabindex="0"><code><span class="n">mini</span><span class="o">::</span><span class="n">args_view</span><span class="w"> </span><span class="nf">make_bad</span><span class="p">()</span><span class="w"> </span><span class="p">{</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">  </span><span class="c1">// 不能绑定右值，示意</span>
+<span class="w">  </span><span class="k">auto</span><span class="w"> </span><span class="n">store</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">mini</span><span class="o">::</span><span class="n">make_args</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="p">(</span><span class="s">"no longer alive"</span><span class="p">));</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">store</span><span class="p">.</span><span class="n">view</span><span class="p">();</span><span class="w">                                         </span><span class="c1">// 危险</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>实际上 <code>make_args(T&amp;...)</code> 连这个调用都编译不过；更常见的悬垂来自把 <code>args_view</code> 保存为成员或返回给调用者。如果必须把参数带出作用域，使用 <code>mini::dynamic_format_arg_store</code>：它把所有参数放进独立的堆节点，字符串被复制成 <code>std::string</code>，自定义对象被移动到节点中，<code>args_view</code> 指向这些稳定节点，直到 store 被清空或销毁。</p>
+<h2 id="sec-24-u6-heading" class="unnumbered"><span class="anchor-inline" id="sec-24-u6"></span>本章小结</h2>
+<p>mini 用 <code>arg_kind</code> 把实参分成有限类别，用 <code>arg_view</code> 的联合体保存标量、视图或自定义函数指针，用 <code>arg_store&lt;Args...&gt;</code> 构造定长数组，用 <code>args_view</code> 把数组与名字表借给解析和 writer。它没有 {fmt} 的 packed 描述符、按宽度细分的整型标签与字符数组长度保留，这些是刻意简化；<code>dynamic_format_arg_store</code> 则补上了所有权。下一章会从这些值走向输出，先看整数与字符串的 writer。</p>
+<h2 id="sec-24-u7-heading" class="unnumbered"><span class="anchor-inline" id="sec-24-u7"></span>思考与练习</h2>
+<ol>
+<li><code>arg_view</code> 已有 <code>float_rank</code> 机制。请尝试把整型也细分出 <code>i32</code>、<code>i64</code> 两个标签：要改哪些函数？这对编译时间与二进制体积可能有什么影响？</li>
+<li>为什么 <code>kind_of</code> 一定要先判断 <code>bool</code> 与 <code>char</code>，再判断 <code>std::is_integral_v</code>？如果调换顺序，<code>mini::format(&quot;{}&quot;, true)</code> 会变成什么输出？</li>
+<li>写一个自定义类型 <code>big</code> 与一个只接受 <code>const big&amp;</code> 的 formatter。再用只接受 <code>big&amp;</code>（非 const）的 <code>format</code> 成员做一次，看看 mini 的 <code>formatter_check</code> 是否还接受；这与 {fmt} 对 const 格式化的支持有什么不同？</li>
+<li>把字符数组分支改为保存 <code>string_view(x, N - 1)</code> 以保留已知长度。对于 <code>char buf[8] = &quot;abc&quot;</code>（有终止符）与 <code>char raw[3] = {'a','b','c'}</code>（无终止符），输出会分别怎样？与 {fmt} 比较。</li>
+<li>当参数是 <code>volatile int*</code> 时，mini 的 <code>kind_of</code> 返回什么？能否通过 <code>static_cast&lt;const void*&gt;</code> 传给 <code>void*</code> 的 <code>pointer</code> 分支？为什么 {fmt} 不支持这种指针？</li>
+</ol>
+</div></article>

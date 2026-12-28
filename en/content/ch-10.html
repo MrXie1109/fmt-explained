@@ -1,0 +1,205 @@
+<article class="chapter" data-chapter="ch-10" data-part="part-2"><span class="anchor" id="ch-10"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART II / CHAPTER 10</span></div><div class="chapter-number" aria-hidden="true">10</div><div class="chapter-heading"><div class="chapter-kicker">Chapter 10</div><h1 class="chapter-title"><span class="title-text">The API at a Glance: One Formatting Call</span></h1><p class="chapter-deck">format, format_to, format_to_n, formatted_size, print: different exits from the same engine.</p></div><div class="objectives"><div class="objectives-label">Chapter objectives <span>OBJECTIVES</span></div><ul><li>Choose the right entry point from its return value, where its output goes, and how it handles errors</li><li>Trace the call chain from fmt::format to vformat_to, and understand the boundaries of vformat</li><li>Use compile-time format strings, the runtime() escape hatch, and exception and no-exception modes</li></ul></div></header><div class="chapter-body"><p>When you open the {fmt} API documentation, a dozen or so <code>format*</code> functions sit side by side. Their names differ by a suffix, and so do their return types. Most go through the same engine; they differ only in three choices at the entry point: where the result goes, whether the format string may be known only at run time, and how errors are handled.</p>
+<p>Sorting out these decisions is less work than memorizing one function signature at a time. Below we start with the most ordinary <code>fmt::format</code>, follow its call chain downward, and then come back to the various exits.</p>
+<h2 id="sec-10-1-heading"><span class="anchor-inline" id="sec-10-1"></span><span class="secnum">10.1</span>The exits at a glance</h2>
+<p>First, the main line. The table below lists only the most common narrow-character versions; wide characters, locale overloads, the C interface, and the <code>printf</code> compatibility layer are covered in Chapter 19.</p>
+<table>
+<thead>
+<tr>
+<th>Entry point</th>
+<th>Typical call</th>
+<th>Result</th>
+<th>When the format string is parsed</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>fmt::format</code></td>
+<td><code>fmt::format(&quot;{}&quot;, 42)</code></td>
+<td><code>std::string</code></td>
+<td>Literal: compile-time checking; the runtime parses it once more as well</td>
+</tr>
+<tr>
+<td><code>fmt::format_to</code></td>
+<td><code>fmt::format_to(std::back_inserter(s), &quot;{}&quot;, 42)</code></td>
+<td>Output iterator</td>
+<td>Same as above</td>
+</tr>
+<tr>
+<td><code>fmt::format_to_n</code></td>
+<td><code>fmt::format_to_n(buf, n, &quot;{}&quot;, 42)</code></td>
+<td><code>{out, size}</code></td>
+<td>Same as above</td>
+</tr>
+<tr>
+<td><code>fmt::formatted_size</code></td>
+<td><code>fmt::formatted_size(&quot;{}&quot;, 42)</code></td>
+<td><code>size_t</code></td>
+<td>Same as above, but only counts without keeping the output</td>
+</tr>
+<tr>
+<td><code>fmt::print</code> / <code>println</code></td>
+<td><code>fmt::print(&quot;{}&quot;, 42)</code></td>
+<td><code>void</code></td>
+<td>Same as above; writes to <code>stdout</code> or a <code>FILE*</code></td>
+</tr>
+<tr>
+<td><code>fmt::vformat</code></td>
+<td><code>fmt::vformat(pattern, args)</code></td>
+<td><code>std::string</code></td>
+<td>Runtime</td>
+</tr>
+<tr>
+<td><code>fmt::vformat_to</code></td>
+<td><code>fmt::vformat_to(out, pattern, args)</code></td>
+<td>Output iterator</td>
+<td>Runtime</td>
+</tr>
+<tr>
+<td>The array overload of <code>fmt::format_to</code></td>
+<td><code>fmt::format_to(buf, &quot;{}&quot;, 42)</code></td>
+<td><code>format_to_result</code></td>
+<td>Same as above; since v12.2, related old uses carry deprecation warnings</td>
+</tr>
+</tbody>
+</table>
+<p>The “compile-time checking” here does not compile the format string into a node tree; it only validates it in constant evaluation, as we saw in Chapter 7.</p>
+<p>During actual formatting, <code>fmt::format(&quot;{}&quot;, 42)</code> still makes the runtime parser scan <code>&quot;{}&quot;</code>; only <code>FMT_COMPILE</code> materializes the parse result at compile time.</p>
+<p>That difference is the starting point for reading <code>compile.h</code> later.</p>
+<p><code>fmt::runtime</code> is not a separate entry in the table; it is a wrapper: <code>fmt::format(fmt::runtime(pattern), args...)</code> selects the unchecked <code>format_string</code> construction path.</p>
+<p><code>fmt::vformat</code> and <code>fmt::vformat_to</code> take <code>fmt::string_view</code> and <code>fmt::format_args</code> directly, and are the low-level interfaces for implementing your own type-erased APIs.</p>
+<h2 id="sec-10-2-heading"><span class="anchor-inline" id="sec-10-2"></span><span class="secnum">10.2</span>Entries that return a string</h2>
+<p>The signature of <code>fmt::format</code> is around <code>format.h:4369-4374</code>. It writes the parameter pack as <code>vargs&lt;T...&gt;{{args...}}</code> and then calls <code>vformat(fmt.str, ...)</code>. <code>vformat</code> is declared at <code>format.h:4358</code> and defined at <code>format-inl.h:1456-1462</code>:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 10-1</span><span class="listing-caption">fmt::vformat first prepares a memory buffer</span><span class="listing-file">fmt/format-inl.h (simplified)</span></figcaption><pre tabindex="0"><code><span class="n">FMT_FUNC</span><span class="w"> </span><span class="k">auto</span><span class="w"> </span><span class="n">vformat</span><span class="p">(</span><span class="n">string_view</span><span class="w"> </span><span class="n">fmt</span><span class="p">,</span><span class="w"> </span><span class="n">format_args</span><span class="w"> </span><span class="n">args</span><span class="p">)</span><span class="w"> </span><span class="o">-&gt;</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="p">{</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="w">  </span><span class="k">auto</span><span class="w"> </span><span class="n">buffer</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">memory_buffer</span><span class="p">();</span>
+<span class="w">  </span><span class="n">detail</span><span class="o">::</span><span class="n">vformat_to</span><span class="p">(</span><span class="n">buffer</span><span class="p">,</span><span class="w"> </span><span class="n">fmt</span><span class="p">,</span><span class="w"> </span><span class="n">args</span><span class="p">);</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">to_string</span><span class="p">(</span><span class="n">buffer</span><span class="p">);</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p><code>memory_buffer</code> is the internal buffer with 500 characters of stack storage (<code>format.h:762,777-780</code>), and <code>to_string(buffer)</code> turns it into <code>std::string</code>.</p>
+<p>So the shortest memory path for one <code>fmt::format</code> is: when the result is no longer than the buffer's initial capacity there is no intermediate heap allocation, and finally <code>std::string</code> is constructed once.</p>
+<p>The interface that returns a string is the most convenient, though it always has to put the result into the returned object; when you are going to write the content into another container anyway, <code>format_to</code> can save that copy.</p>
+<p><code>fmt::format</code> carries <code>FMT_NODISCARD</code> on its return type.</p>
+<p>Ignoring the return value produces a compiler warning, because a <code>fmt::format(&quot;{}&quot;, 42);</code> that has no effect usually means the caller meant <code>fmt::print</code>.</p>
+<p><code>vformat</code>'s return value has no such nodiscard check; that reflects the different danger levels of the two interfaces.</p>
+<h2 id="sec-10-3-heading"><span class="anchor-inline" id="sec-10-3"></span><span class="secnum">10.3</span>Writing into existing output</h2>
+<p><code>fmt::format_to(out, fmt, args...)</code> accepts any <code>out</code> that meets the output iterator requirements.</p>
+<p>It returns the advanced iterator, not a string.</p>
+<p>There are three common uses: appending to a string, appending to a contiguous container such as <code>std::vector&lt;char&gt;</code>, and writing to a generic output iterator.</p>
+<p>The two examples below cover the first two; the third is discussed later in this section.</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 10-2</span><span class="listing-caption">Connecting the result directly to existing output</span><span class="listing-file">format-to.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;fmt/format.h&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;iterator&gt;</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;string&gt;</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;vector&gt;</span>
+
+<span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="nf">append_header</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="n">s</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">fmt</span><span class="o">::</span><span class="n">format_to</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">back_inserter</span><span class="p">(</span><span class="n">s</span><span class="p">),</span><span class="w"> </span><span class="s">"[{}] "</span><span class="p">,</span><span class="w"> </span><span class="s">"log"</span><span class="p">);</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">s</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="n">std</span><span class="o">::</span><span class="n">vector</span><span class="o">&lt;</span><span class="kt">char</span><span class="o">&gt;</span><span class="w"> </span><span class="n">append_line</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">vector</span><span class="o">&lt;</span><span class="kt">char</span><span class="o">&gt;</span><span class="w"> </span><span class="n">v</span><span class="p">,</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">n</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">fmt</span><span class="o">::</span><span class="n">format_to</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">back_inserter</span><span class="p">(</span><span class="n">v</span><span class="p">),</span><span class="w"> </span><span class="s">"n={}</span><span class="se">\n</span><span class="s">"</span><span class="p">,</span><span class="w"> </span><span class="n">n</span><span class="p">);</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">v</span><span class="p">;</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>When appending to <code>std::string</code>, <code>format_to</code> recognizes <code>back_insert_iterator</code> and contiguous containers, and tries to write characters directly into the target container (the <code>container_buffer</code> path at <code>base.h:2029-2050</code>); for custom output iterators that do not support contiguous storage, it falls back to a 256-character chunk buffer and then flushes to the iterator.</p>
+<p>The result is the same; the number of allocations and function calls differs.</p>
+<p><code>format_to</code> also has an array overload whose output is <code>char (&amp;out)[N]</code>, returning <code>format_to_result</code>: <code>out</code> points to where writing ended, and <code>truncated</code> says whether the output exceeded the array capacity.</p>
+<p>What is marked deprecated in 12.2.1 is the type-erased <code>vformat_to(char (&amp;)[N], ...)</code> (<code>base.h:2860</code>); the variadic <code>format_to(buf, &quot;{}&quot;, 42)</code> still works, but it can truncate in the same way, so its result must be checked.</p>
+<p>New code that needs a fixed buffer should prefer <code>format_to_n</code> and check the return value.</p>
+<h2 id="sec-10-4-heading"><span class="anchor-inline" id="sec-10-4"></span><span class="secnum">10.4</span>Limiting the length and counting only</h2>
+<p><code>fmt::format_to_n(out, n, fmt, args...)</code> writes at most <code>n</code> characters and returns <code>fmt::format_to_n_result&lt;OutputIt&gt;{out, size}</code> (around <code>base.h:2815-2835</code>).</p>
+<p><code>out</code> points to the end of what has been written (the next writable position), and <code>size</code> is the total number of characters that would have been written without truncation—it may be greater than <code>n</code>.</p>
+<p>This separation of “how much was written” from “how much is needed in total” is useful: you can first format into a fixed-size error-log buffer, then use <code>size &gt; n</code> to decide whether a larger buffer or a truncation notice is needed.</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 10-3</span><span class="listing-caption">Ask how much is needed first, then decide where to write</span><span class="listing-file">format-to-n.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;fmt/format.h&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code>
+<span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="nf">bounded</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="n">pattern</span><span class="p">,</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">value</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">auto</span><span class="w"> </span><span class="n">needed</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">formatted_size</span><span class="p">(</span><span class="n">fmt</span><span class="o">::</span><span class="n">runtime</span><span class="p">(</span><span class="n">pattern</span><span class="p">),</span><span class="w"> </span><span class="n">value</span><span class="p">);</span>
+<span class="w">  </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="n">out</span><span class="p">(</span><span class="n">needed</span><span class="p">,</span><span class="w"> </span><span class="sc">'\0'</span><span class="p">);</span>
+<span class="w">  </span><span class="k">auto</span><span class="w"> </span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">format_to_n</span><span class="p">(</span><span class="n">out</span><span class="p">.</span><span class="n">data</span><span class="p">(),</span><span class="w"> </span><span class="n">out</span><span class="p">.</span><span class="n">size</span><span class="p">(),</span>
+<span class="w">                                 </span><span class="n">fmt</span><span class="o">::</span><span class="n">runtime</span><span class="p">(</span><span class="n">pattern</span><span class="p">),</span><span class="w"> </span><span class="n">value</span><span class="p">);</span>
+<span class="w">  </span><span class="n">out</span><span class="p">.</span><span class="n">resize</span><span class="p">(</span><span class="k">static_cast</span><span class="o">&lt;</span><span class="kt">size_t</span><span class="o">&gt;</span><span class="p">(</span><span class="n">result</span><span class="p">.</span><span class="n">out</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">out</span><span class="p">.</span><span class="n">data</span><span class="p">()));</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">out</span><span class="p">;</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p><code>fmt::formatted_size(fmt, args...)</code> goes through <code>counting_buffer</code>, which only accumulates the number of characters the writer emits and does not store them (<code>base.h:2874-2879</code>).</p>
+<p>Its typical uses are preallocating a buffer of exactly the right size, estimating log length, or checking an output limit.</p>
+<p>It still performs the formatting for real, including parsing, locale, and floating-point conversion; do not treat it as a cost estimate that does no computation.</p>
+<p>The <code>bounded</code> function above really does format twice, to demonstrate the measure-first-then-write pattern; performance-sensitive code usually writes once into a slightly larger buffer rather than computing the exact length first.</p>
+<p>Be careful: when <code>n</code> is 0, <code>format_to_n</code> still runs the complete formatting and simply writes no characters; it does not skip parsing or floating-point conversion just because the length is 0.</p>
+<p>Likewise, <code>formatted_size</code> does not save you the writer's time.</p>
+<p>Nor is <code>fmt::format</code> the only entry with allocation cost: appending through <code>format_to(std::back_inserter(std::string))</code> can still trigger reallocation of the target string; <code>format_to</code> only saves the “build a temporary string, then copy it” step.</p>
+<h2 id="sec-10-5-heading"><span class="anchor-inline" id="sec-10-5"></span><span class="secnum">10.5</span>Direct output: print and println</h2>
+<p><code>fmt::print</code> writes to <code>stdout</code>, and <code>fmt::println</code> appends a newline at the end; the overload whose first parameter is a <code>FILE*</code> writes to the specified file.</p>
+<p>They do not return a <code>std::string</code>, which is more natural for write-and-forget scenarios such as logging.</p>
+<p>In the implementation, <code>print</code> first calls <code>vprint</code> or <code>vprint_buffered</code>; the latter locks the <code>FILE*</code> when needed.</p>
+<p><code>is_locking&lt;T...&gt;()</code>, which decides whether buffering is needed, looks for the <code>locking&lt;T&gt;</code> trait in the argument types (<code>base.h:2900-2917</code>; the trait itself is <code>base.h:637-638</code>).</p>
+<p>Printing strings and numbers is the ordinary path, of course; Chapter 19 also covers styled <code>text_style</code> and <code>println</code> overloads.</p>
+<p><code>fmt::print</code>'s format string also passes through <code>fstring</code> checking, so <code>fmt::print(&quot;{:d}&quot;, &quot;x&quot;)</code> fails at compile time.</p>
+<p><code>print</code> does not offer an interface that returns the number of characters written the way <code>format_to_n</code> does; if you need to know how many characters went to a file or stream, the <code>vprint</code> family returns <code>void</code>, so you should reserve the length with <code>formatted_size</code> before the call, or use a path that accepts an output iterator.</p>
+<p>Output to a <code>FILE*</code> resembles <code>fprintf</code> in error handling: whether a low-level write failure throws depends on the implementation's I/O error policy; {fmt} does not take over the <code>FILE*</code>'s error state on the caller's behalf.</p>
+<h2 id="sec-10-6-heading"><span class="anchor-inline" id="sec-10-6"></span><span class="secnum">10.6</span>The runtime boundary: vformat and format_args</h2>
+<p>If you need to write a function that does not expose the argument types—a logging backend, a translation layer, or a plugin interface, for example—you will eventually reach <code>vformat</code> or <code>vformat_to</code>. The minimal form is:</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">Listing 10-4</span><span class="listing-caption">A type-erased formatting boundary</span><span class="listing-file">vformat-boundary.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;fmt/format.h&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;string&gt;</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;string_view&gt;</span>
+
+<span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="nf">expand</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">string_view</span><span class="w"> </span><span class="n">pattern</span><span class="p">,</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">format_args</span><span class="w"> </span><span class="n">args</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">vformat</span><span class="p">(</span><span class="n">pattern</span><span class="p">,</span><span class="w"> </span><span class="n">args</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="k">template</span><span class="w"> </span><span class="o">&lt;</span><span class="k">typename</span><span class="p">...</span><span class="w"> </span><span class="n">T</span><span class="o">&gt;</span>
+<span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="n">call_expand</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">string_view</span><span class="w"> </span><span class="n">pattern</span><span class="p">,</span><span class="w"> </span><span class="n">T</span><span class="o">&amp;&amp;</span><span class="p">...</span><span class="w"> </span><span class="n">args</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">expand</span><span class="p">(</span><span class="n">pattern</span><span class="p">,</span><span class="w"> </span><span class="n">fmt</span><span class="o">::</span><span class="n">make_format_args</span><span class="p">(</span><span class="n">args</span><span class="p">...));</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p><code>vformat</code> does not accept a templated format-string type, so it does no compile-time checking; if <code>pattern</code> contains an error at runtime, it throws <code>fmt::format_error</code>.</p>
+<p><code>fmt::make_format_args(args...)</code> takes <code>T&amp;...</code>, so it accepts only lvalues; <code>args</code> in the template above is a named variable, which satisfies that requirement.</p>
+<p>Returning <code>format_args</code> to <code>expand</code> here is safe, because the temporary argument store and the arguments are still alive until the entire call expression in <code>call_expand</code> ends; <code>expand</code> does not save <code>args</code>.</p>
+<p>Once the format string comes from outside, the type-safety guarantee drops from “rejected at compile time” to “checked at runtime”.</p>
+<p><code>fmt::format_error</code> derives from <code>std::runtime_error</code> (<code>format.h:953-958</code>), and the message from <code>what()</code> is usually a short phrase such as <code>argument not found</code> or <code>invalid format string</code>, with no full context that includes the original format string.</p>
+<p>To help users locate an error, log <code>pattern</code> at the call site, or break the dynamic format string into smaller pieces and validate each one.</p>
+<p>Compile-time checking errors appear in the compiler diagnostics, usually pointing at the line where <code>format_string</code> is constructed.</p>
+<aside class="callout callout-warn"><div class="callout-head"><span class="callout-kind">warn<span class="callout-dot">·</span>Pitfall</span><span class="callout-title">The interface contract of format_args
+<code>fmt::format_args</code> is an argument view that is valid only for the duration of one call; the store returned by <code>make_format_args</code> does not copy strings or custom objects. Do not store it in an asynchronous task, a cache, or a callback unless you also keep copies of the arguments and an owning <code>dynamic_format_arg_store</code> alive. Chapter 12 compares the two kinds of stores in detail.</span></div><div class="callout-body"></div></aside>
+<h2 id="sec-10-7-heading"><span class="anchor-inline" id="sec-10-7"></span><span class="secnum">10.7</span>Error handling and build options</h2>
+<p>The regular APIs use exceptions as their error model: a format parse or runtime check failure throws <code>fmt::format_error</code>; out of memory throws <code>std::bad_alloc</code>; exceptions from the output iterator itself propagate from the call site.</p>
+<p>Setting <code>FMT_USE_EXCEPTIONS</code> to 0 (or disabling exceptions in the compiler) changes error handling to terminating the program; the <code>FMT_TRY</code>/<code>FMT_CATCH</code> macros fold into <code>if (true)</code>/<code>if (false)</code> forms in the source.</p>
+<p>C++'s <code>&lt;charconv&gt;</code> path does not use exceptions either, so some of {fmt}'s writers can work in <code>noexcept</code> contexts, but whether the public formatting functions are <code>noexcept</code> depends on the configuration; do not assume <code>fmt::format</code> never throws.</p>
+<p>Truncation in <code>fmt::format_to_n</code> is not an error: it tells you <code>size</code>, and the caller decides what to do.</p>
+<p>Anything beyond <code>n</code> is not written, and no exception is thrown.</p>
+<p>When <code>fmt::format_to</code> is connected to an output iterator that can throw, the exception may occur during the flush phase, or even in the destructor of <code>iterator_buffer</code>; exceptions during destruction are swallowed to avoid <code>std::terminate</code> (<code>base.h:1943-1947</code>).</p>
+<p>This boundary places a requirement on custom output iterators: if writes can fail, the caller should use an explicit flush point, or write directly into a controlled buffer.</p>
+<h2 id="sec-10-8-heading"><span class="anchor-inline" id="sec-10-8"></span><span class="secnum">10.8</span>The full call chain of one fmt::format</h2>
+<p>Tracing the most ordinary call from entry to exit gives the chain below:</p>
+<ol>
+<li><code>fmt::format(format_string&lt;T...&gt; fmt, T&amp;&amp;... args)</code> constructs the argument store with <code>vargs&lt;T...&gt;{{args...}}</code> and calls <code>vformat(fmt.str, ...)</code>.</li>
+<li><code>vformat</code>, defined in <code>format-inl.h</code>, creates a <code>memory_buffer</code> and calls <code>detail::vformat_to(buf, fmt, args)</code>.</li>
+<li><code>detail::vformat_to</code> at <code>format-inl.h:1466-1474</code> first handles the single-argument fast path for <code>&quot;{}&quot;</code>: if the format string has length exactly 2 and consists of the two braces, it calls <code>default_arg_formatter</code> on <code>args.get(0)</code> directly, skipping the generic parser.</li>
+<li>Other format strings go through <code>parse_format_string(fmt, format_handler&lt;&gt;{parse_context&lt;&gt;(fmt), {appender(buf), args, loc}})</code>. <code>format_handler</code>'s <code>on_text</code> copies literal sections to the output; <code>on_arg_id</code> parses a numeric index or a name; <code>on_replacement_field</code> formats the argument directly; <code>on_format_specs</code> parses the specifier and calls <code>arg_formatter</code>.</li>
+<li><code>arg_formatter</code>'s branches for built-in types call <code>detail::write&lt;Char&gt;(out, value, specs, locale)</code>, which selects the integer, floating-point, string, pointer, or other writer according to the type; custom types are handled ahead of step 4 by <code>format_custom</code>.</li>
+<li>When formatting finishes, <code>vformat</code> constructs a <code>std::string</code> from the contents of the <code>memory_buffer</code> and returns it.</li>
+</ol>
+<p>The fast path in step 3 is worth noticing: it special-cases the most common situation other than the empty format string, saving the cost of scanning and handler dispatch. It does not change semantics, because <code>&quot;{}&quot;</code> for a single argument is simply default formatting.</p>
+<h2 id="sec-10-9-heading"><span class="anchor-inline" id="sec-10-9"></span><span class="secnum">10.9</span>Choosing an entry point</h2>
+<p>Compressing the above into a few selection rules:</p>
+<ul>
+<li>If you need the result as a value to use further, choose <code>fmt::format</code>.</li>
+<li>If you already have a target string, container, or iterator, choose <code>fmt::format_to</code>; remember that the target may grow.</li>
+<li>If the target capacity is fixed, choose <code>fmt::format_to_n</code> and check <code>size &gt; n</code>.</li>
+<li>If you only need the length in order to allocate exactly, choose <code>fmt::formatted_size</code>.</li>
+<li>To write directly to a terminal or a file, choose <code>fmt::print</code> / <code>fmt::println</code>.</li>
+<li>If the format string is determined only at runtime, wrap it with <code>fmt::runtime</code>, or go straight to the <code>vformat</code> layer.</li>
+<li>To write a type-erased function boundary, take a <code>format_args</code> parameter and use the <code>make_format_args</code> factory.</li>
+</ul>
+<p><code>fmt::format_int</code> is another extreme: it specifically solves the problem of converting an integer to a decimal string while avoiding a <code>std::string</code> allocation; internally it is a lightweight object with a fixed buffer (starting at <code>format.h:4184</code>).</p>
+<p>It is not a general formatting entry point, but it suits hot paths that format only integers, such as log counters.</p>
+<h2 id="sec-10-u10-heading" class="unnumbered"><span class="anchor-inline" id="sec-10-u10"></span>Summary</h2>
+<p><code>fmt::format</code> does not do all the work in one giant function; it merely turns arguments into <code>format_args</code> and hands them to <code>vformat</code>, which then prepares a buffer and calls the shared parser and <code>format_handler</code>.</p>
+<p><code>format_to</code>, <code>format_to_n</code>, and <code>formatted_size</code> change the buffer policy at the output end; <code>print</code> changes the final destination; <code>vformat</code> changes when the format string is checked.</p>
+<p>Errors come at two levels: compile-time rejection and runtime <code>format_error</code>; truncation in <code>format_to_n</code> is a return value, not an exception.</p>
+<p>There are many entry points, but the differences come down to four things: where the result goes, what buffer the output end uses, when the format string is parsed, and what happens on error.</p>
+<h2 id="sec-10-u11-heading" class="unnumbered"><span class="anchor-inline" id="sec-10-u11"></span>Exercises</h2>
+<ol>
+<li>Write a <code>format_once(pattern, args...)</code> that first calls <code>fmt::formatted_size</code>, then calls <code>fmt::format_to_n</code> with the exact length, and finally verifies that the two results agree. Is this implementation really faster than <code>fmt::format</code>? Measure it with a loop of ten million repetitions.</li>
+<li>Rewrite the code below with <code>fmt::format</code>, <code>fmt::format_to</code>, and <code>fmt::format_to_n</code> respectively, and compare the return values: format the first ten elements of a <code>std::vector&lt;int&gt;</code> as <code>[0, 1, ...]</code>.</li>
+<li>In the <code>fmt::format</code> call chain, which steps can throw at runtime? Give one example each from allocation, parsing, writers, and output iterators.</li>
+<li>Why does <code>fmt::vformat</code> not take a <code>format_string&lt;T...&gt;</code> parameter? If you gave it one, what capability would you lose?</li>
+<li>Read the <code>&quot;{}&quot;</code> fast path at <code>format-inl.h:1466-1474</code> and explain when it does not apply. Try testing it with <code>format_as</code> for a custom type.</li>
+</ol>
+</div></article>

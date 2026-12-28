@@ -1,0 +1,128 @@
+<article class="chapter" data-chapter="ch-01" data-part="part-1"><span class="anchor" id="ch-01"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART I / CHAPTER 01</span></div><div class="chapter-number" aria-hidden="true">01</div><div class="chapter-heading"><div class="chapter-kicker">第 1 章</div><h1 class="chapter-title"><span class="title-text">格式化的三重困境</span></h1><p class="chapter-deck">在赞美 {fmt} 之前，先看清 printf、iostreams 和手写拼接各自把什么问题留给了后来者。</p></div><div class="objectives"><div class="objectives-label">本章目标 <span>OBJECTIVES</span></div><ul><li>说清格式化函数同时承担的解析、分派与渲染三项工作</li><li>解释 printf 的类型安全缺口与 iostreams 的状态、性能代价</li><li>建立评价格式化库的五个坐标轴：安全、性能、可读性、可扩展性与编译期能力</li></ul></div></header><div class="chapter-body"><p>把 <code>42</code> 放进一句话里，看上去是函数库里最不需要动脑子的工作。可真要把它做成一个让人愿意在大型项目里依赖的库，麻烦会一层层冒出来：格式串里写的是 <code>{}</code> 还是 <code>%d</code>？参数是 <code>double</code> 还是 <code>int</code>？宽度从哪里来，要不要按本地习惯加千位分隔符？出错时是在编译期拒绝，还是运行期抛异常？一个格式化库的形态，几乎由它对这几组问题的回答全部决定。</p>
+<p>先不急着打开 {fmt} 的源码。把常见的三种做法摆在一起，看看它们各自把困难留给了谁，会更容易理解后面那些模板、联合体和函数指针为什么存在。</p>
+<h2 id="sec-1-1-heading"><span class="anchor-inline" id="sec-1-1"></span><span class="secnum">1.1</span>一个函数身上的三份工作</h2>
+<p>哪怕只实现 <code>format(&quot;{} + {} = {}&quot;, a, b, a + b)</code>，也已经在处理三件不同的事。</p>
+<p>第一件是读格式串。花括号如何转义为字面量，第几个参数对应第几个 <code>{}</code>，冒号后面的宽度和精度怎样解释，错误位置在哪里。这一层只关心文本，不知道 <code>a</code> 是整数还是字符串。</p>
+<p>第二件是选择写法。同一个整数可以写成十进制、十六进制、带符号补零，也可以按 locale 加上千位分隔；同一个浮点数可以走最短往返表示、定点表示或科学计数。选择依赖值的类型，也依赖格式说明符。</p>
+<p>第三件是写出去。输出可能是 <code>std::string</code>、一段预分配的字符数组、某个容器的尾部迭代器，甚至直接是一个 <code>FILE*</code>。写出去还要处理缓冲、对齐、截断和异常安全。</p>
+<p>这三份工作如果混在同一个函数里，结果通常是一个参数类型模板不断爆炸的大函数；如果为每一种类型写一套独立函数，又会得到大量重复代码。{fmt} 后来的一系列设计，拆开看几乎都在回答同一个问题：怎样让文本解析与类型分派各司其职，又不在两者之间留下多余的拷贝和间接调用？</p>
+<h2 id="sec-1-2-heading"><span class="anchor-inline" id="sec-1-2"></span><span class="secnum">1.2</span>printf 的契约靠人记住</h2>
+<p>C 标准库的 <code>printf</code> 把这三份工作压进了一次可变参数调用。格式串是一段小型语言，<code>%d</code>、<code>%08x</code>、<code>%.3f</code> 是操作码，后面的实参是操作数。类型检查并不在 <code>printf</code> 的接口里：编译器只在对字面量格式串做静态诊断时帮忙检查；其余时候，格式串和实参是否对得上，全靠人记住。</p>
+<p><code>printf</code> 是可变参数函数，参数在传入时经历默认实参提升，<code>float</code> 变成 <code>double</code>，窄整型变成 <code>int</code>，类型信息却被 <code>...</code> 吃掉了。函数定义看到的只有 <code>const char* fmt</code> 和一片不知类型的栈上数据。格式串写错时，编译器通常照常生成代码，然后在运行时读出无意义的值，甚至写坏内存。</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 1-1</span><span class="listing-caption">这段代码未必产生编译错误</span><span class="listing-file">printf-type-hole.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;cstdio&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code>
+<span class="kt">int</span><span class="w"> </span><span class="nf">main</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">std</span><span class="o">::</span><span class="n">printf</span><span class="p">(</span><span class="s">"%d</span><span class="se">\n</span><span class="s">"</span><span class="p">,</span><span class="w"> </span><span class="mf">3.14</span><span class="p">);</span><span class="w">   </span><span class="c1">// 格式串承诺 int，实参却是 double</span>
+<span class="w">  </span><span class="n">std</span><span class="o">::</span><span class="n">printf</span><span class="p">(</span><span class="s">"%s</span><span class="se">\n</span><span class="s">"</span><span class="p">,</span><span class="w"> </span><span class="mi">42</span><span class="p">);</span><span class="w">     </span><span class="c1">// 格式串承诺 char*，实参却是 int</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>开启 <code>-Wformat</code> 后，GCC 与 Clang 会对字面量格式串做不少检查，MSVC 也有类似分析。可只要格式串来自一个变量、配置文件或翻译表，检查就基本失效。<code>printf</code> 还有一个经常被忽略的事实：它对定位参数的支持属于 POSIX 扩展，<code>%2$d</code> 不是可移植的 ISO C，Windows 上要小心使用。</p>
+<p>这并不表示 <code>printf</code> 一无是处。它的调用约定简单，适合输出已知的基础类型，也可以写出非常快的实现。{fmt} 自己在 <code>fmt/printf.h</code> 里提供 <code>fmt::printf</code>，并把类型安全检查和位置参数一起带了进来；第 19 章会看到这一层如何站在主引擎上。这里要记住的是 <code>printf</code> 的原始契约：格式串是对 <code>...</code> 中数据的断言，编译器只在你幸运时替你验证。</p>
+<p><code>%n</code> 是另一个老问题。它不输出字符，而是把已写入的字符数写回一个 <code>int*</code>，因此一个不受信任的格式串就可能变成任意地址写入。{fmt} 的 <code>printf</code> 实现不提供 <code>%n</code>，主 API 更没有这种反向读写。安全和表达力不是正交的，有时“少一个功能”正是安全设计的一部分。</p>
+<h2 id="sec-1-3-heading"><span class="anchor-inline" id="sec-1-3"></span><span class="secnum">1.3</span>iostreams：类型正确之后</h2>
+<p>C++ 的 iostreams 换了一条路。它把格式化拆成一系列 <code>operator&lt;&lt;</code> 重载，编译器通过重载决议选择该调用哪一个函数；用户类型只要在同名命名空间里定义一个 <code>operator&lt;&lt;(std::ostream&amp;, const T&amp;)</code>，就能加入这套体系。格式串不再是类型断言，安全性立刻好了很多。</p>
+<p>代价转移到了三个地方。其一是表达能力。宽度、填充、进制、精度都靠操纵符修改流的状态，并且每个操纵符只影响下一次输出；要生成固定列宽的对齐表格，代码很快会变成一串 <code>&lt;iomanip&gt;</code> 调用。其二是开销。一次插入要构造 <code>sentry</code>，检查流状态，穿过 <code>streambuf</code> 的虚函数；每个数字都可能触发 locale facet 与 <code>num_put</code> 的虚拟分派。其三是错误处理。<code>std::ios_base::failure</code> 与流状态、异常掩码混在一起，出问题时的控制流并不轻快。</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 1-2</span><span class="listing-caption">同一件事的两种写法</span><span class="listing-file">iostream-table.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;iomanip&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;iostream&gt;</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;string&gt;</span>
+
+<span class="kt">void</span><span class="w"> </span><span class="nf">print_row</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="o">&amp;</span><span class="w"> </span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">value</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">std</span><span class="o">::</span><span class="n">cout</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">left</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">setw</span><span class="p">(</span><span class="mi">12</span><span class="p">)</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="n">name</span>
+<span class="w">            </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">right</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">setw</span><span class="p">(</span><span class="mi">6</span><span class="p">)</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">setfill</span><span class="p">(</span><span class="sc">'0'</span><span class="p">)</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="n">value</span>
+<span class="w">            </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="sc">'\n'</span><span class="p">;</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>这段代码没有安全漏洞，问题在别处：一旦中途插入一个 <code>std::setfill</code>，后续所有未显式重置的输出都可能被它影响。流是可变的对象，格式却是一个局部的、可复制的描述。{fmt} 的 <code>fmt::format_specs</code> 是普通的栈上值，解析一次，随后传给 writer，天然适合复用和比较；iostreams 把这份状态挂在了比一次格式化活得久的对象上。</p>
+<p>iostreams 还有一个不那么显眼的优势：它与 <code>std::locale</code>、<code>std::time_put</code>、自定义 <code>num_put</code> facet 的衔接是标准库的一部分，很多老代码依赖这个。{fmt} 没有想取代所有 iostream 用法，所以后来专门提供了 <code>fmt/ostream.h</code>，让支持 <code>operator&lt;&lt;</code> 的类型也能被格式化（第 19 章）。两套体系的关系更像是在各自的边界上设了接驳口。</p>
+<h2 id="sec-1-4-heading"><span class="anchor-inline" id="sec-1-4"></span><span class="secnum">1.4</span>字符串拼接的错觉</h2>
+<p>最朴素的替代方案是直接拼字符串：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 1-3</span><span class="listing-caption">能工作，但把规范留给了调用者</span><span class="listing-file">concat.cpp</span></figcaption><pre tabindex="0"><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;string&gt;</span></code></pre></div><pre class="listing-rest" tabindex="0"><code>
+<span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="nf">row</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="o">&amp;</span><span class="w"> </span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">value</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="n">name</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="s">":"</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">to_string</span><span class="p">(</span><span class="n">value</span><span class="p">);</span>
+<span class="p">}</span>
+</code></pre></figure>
+<p>它灵活、编译快、没有神秘宏。问题在于，一旦你开始关心对齐、日期、十六进制、小数位数或本地化，每个调用点都要重复实现同一套规则。调用者会开始写 <code>std::setw</code> 式的逻辑，或者用 <code>snprintf</code> 拼进缓冲区，再想办法补零。<code>std::to_chars</code> 在 C++17 解决了“怎样快速且不受 locale 影响地把数值写成字符”的问题，却仍不负责格式说明符、字符串宽度、容器和日期；它的定位是底层转换例程，不是完整的格式化系统。</p>
+<p>一个大型程序往往同时有日志、表格、错误消息、序列化文本和面向用户的界面文本。把这些输出全部交给手写拼接，最早出问题的不是性能，而是一致性：同一种金额在三个模块里有三种小数处理，同一种错误码在两处出现不同的进制。格式化的价值也在这里——它让“怎样显示”成为一次可审查、可测试、可替换的决定。</p>
+<h2 id="sec-1-5-heading"><span class="anchor-inline" id="sec-1-5"></span><span class="secnum">1.5</span>评价格式化库的五个坐标</h2>
+<p>把三种做法放在同一张表里，不必急着宣布谁胜谁负。它们在不同的坐标轴上占位。</p>
+<table>
+<thead>
+<tr>
+<th>坐标</th>
+<th>printf 风格</th>
+<th>iostreams</th>
+<th>手写拼接</th>
+<th>{fmt} 的目标</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>类型安全</td>
+<td>弱；依赖格式串与实参默契</td>
+<td>强；靠重载</td>
+<td>取决于手写代码</td>
+<td>编译期校验格式串，运行期拒绝错配</td>
+</tr>
+<tr>
+<td>热路径开销</td>
+<td>通常很低</td>
+<td>状态、sentry、虚分派较多</td>
+<td>取决于实现</td>
+<td>连续写入、小的值栈表示、按类型特化</td>
+</tr>
+<tr>
+<td>表达力</td>
+<td>面向 C 基础类型与 POSIX 扩展</td>
+<td>靠操纵符与 locale facet</td>
+<td>想写什么写什么</td>
+<td>统一的格式说明符、可复用的嵌套规格</td>
+</tr>
+<tr>
+<td>可扩展性</td>
+<td>基本没有，基础类型固定</td>
+<td>通过 <code>operator&lt;&lt;</code></td>
+<td>自行约定</td>
+<td><code>formatter&lt;T&gt;</code> 与 <code>format_as</code> 两条扩展路</td>
+</tr>
+<tr>
+<td>编译期能力</td>
+<td>字面量上可能有警告</td>
+<td>较少</td>
+<td>一般没有</td>
+<td>格式串检查、<code>FMT_COMPILE</code> 编译期解析</td>
+</tr>
+</tbody>
+</table>
+<p>这张表有两列需要打一点折扣。<code>printf</code> 在“热路径开销”上未必永远赢，格式化解析、locale 和锁的代价都要看实现；iostreams 的“编译期能力”也不等于零，重载决议会拒绝不存在 <code>operator&lt;&lt;</code> 的类型——它只是不检查那个字符串。{fmt} 的“编译期校验”同样依赖编译器能力、格式串是否以字面量给出，以及自定义 <code>formatter</code> 是否写对了 <code>parse</code>。评价一个库时，把“它原则上可以”与“它在这个调用点确实做到了”分开，会省掉很多争论。</p>
+<h2 id="sec-1-6-heading"><span class="anchor-inline" id="sec-1-6"></span><span class="secnum">1.6</span>{fmt} 的选择</h2>
+<p>{fmt} 的公开接口借了 Python <code>str.format</code> 的语法：用 <code>{}</code> 代替 <code>%</code>，用位置或名字选择参数，用冒号引出格式说明符。这个选择带来的直接好处是，格式串本身可以像模板一样阅读；<code>{:.2f}</code> 和 <code>%0.2f</code> 的含义相同，但前者不会让读者在脑内做从左到右的参数配对。</p>
+<p>在这套语法下面，{fmt} 做了几件相互支撑的事：</p>
+<ul>
+<li>解析是统一的一层。<code>parse_format_string</code> 把格式串拆成字面量和替换字段，再通过一个处理器接口决定怎么取参、怎么解析说明符。同一套解析器可以服务编译期检查、运行期格式化和编译期格式化。</li>
+<li>参数在进入引擎前被映射成有限几种内置类别，或者一个自定义类型的句柄。运行时因此不需要知道原始模板参数类型；<code>vformat(&quot;{}&quot;, args)</code> 这样的边界只有类型擦除后的实参视图。</li>
+<li>每个参数类型由一个 <code>formatter&lt;T, Char&gt;</code> 描述怎样解析规格、怎样输出。内置类型是这个协议的特化实现，用户类型也可以特化它。协议只有两个主要动作：<code>parse</code> 和 <code>format</code>。</li>
+<li>写出路径尽量少分配、少分派。<code>fmt::format</code> 先把内容写进一块连续缓冲区，再返回 <code>std::string</code>；<code>format_to</code> 可以接到迭代器或容器后面；<code>format_to_n</code> 在写出前就知道容量上限。</li>
+<li>格式串检查尽量提前。C++20 的 <code>consteval</code> 构造函数让 <code>fmt::format(&quot;{:d}&quot;, &quot;text&quot;)</code> 这样的调用在编译期失败；不能提前检查的路径仍然可以在运行时抛出 <code>fmt::format_error</code>。</li>
+</ul>
+<p>这里面有一个容易被忽略的取舍：{fmt} 没有把“编译期格式化”做成唯一的入口。你可以在运行时用 <code>fmt::runtime(fmt)</code> 主动跳过静态检查，也可以直接调用 <code>fmt::vformat</code> 接收别人构造的 <code>format_args</code>。这保留了日志系统、翻译系统、动态插件这类场景需要的能力。一个库如果只允许静态格式串，它的类型安全更纯粹，却无法处理格式串来自外部的现实。</p>
+<h2 id="sec-1-7-heading"><span class="anchor-inline" id="sec-1-7"></span><span class="secnum">1.7</span>源码坐标与版本</h2>
+<p>本书以 {fmt} <strong>12.2.1</strong> 为基线，对应 2026 年 11 月 7 日的提交 <code>208219daff58f2a7438f6931cc2ddc358acf33ef</code>。这是一个值得写清楚的版本：12.2.0 带来了 C 语言接口 <code>fmt/fmt-c.h</code> 与独立的 C++20 模块目标，12.2.1 又修了几处解析和缓冲区边界问题。第 9 章会详细拆解这个版本的文件布局。</p>
+<p>全书引用的源码坐标都相对于官方仓库根目录。核心文件是 <code>include/fmt/base.h</code>、<code>include/fmt/format.h</code> 和 <code>include/fmt/format-inl.h</code>；2026 年的 12.x 版本中，原先常被称为“核心 API”的许多内容已经归在 <code>base.h</code> 中。</p>
+<p>官方的最低语言标准仍是 C++11（<code>CMakeLists.txt:304-305</code> 的 <code>cxx_std_11</code>），但本文为了把模板、类型擦除和 <code>consteval</code> 讲清楚，默认读者手边有 C++20 编译器。</p>
+<p>书中的实验用 GCC 15.2 和 <code>-std=c++20</code> 完成，官方库的头文件模式可独立编译，不要求先把整个项目构建成动态库。</p>
+<figure class="listing language-bash"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 1-4</span><span class="listing-caption">准备实验目录</span><span class="listing-file">terminal</span></figcaption><pre tabindex="0"><code>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/fmtlib/fmt.git</code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="nb">cd</span><span class="w"> </span>fmt
+git<span class="w"> </span>checkout<span class="w"> </span><span class="m">12</span>.2.1
+git<span class="w"> </span>rev-parse<span class="w"> </span>HEAD
+#<span class="w"> </span>208219daff58f2a7438f6931cc2ddc358acf33ef
+</code></pre></figure>
+<p>如果网络环境无法直接访问 GitHub，把仓库换成任意可信镜像即可，只要最终提交是同一个哈希。版本号在 <code>include/fmt/base.h:24</code> 里写作 <code>120201</code>，命名空间的版本标签是 <code>inline namespace v12</code>（<code>base.h:257-263</code>）。自己编译示例时，把 <code>-I include</code> 指向仓库的 <code>include</code> 目录，再加 <code>-DFMT_HEADER_ONLY</code>，就能省去单独链接库的步骤。</p>
+<aside class="callout callout-note"><div class="callout-head"><span class="callout-kind">note<span class="callout-dot">·</span>旁注</span><span class="callout-title">这本书不做什么
+它不是 <code>fmt.dev</code> 的逐页翻译，也不试图替代官方 API 文档。本书关心的是“为什么这样写可以工作”：某个函数在哪个头文件、接受哪几类实参、编译期发生了什么、运行时又发生了什么。遇到接口细节，应以基线版本的官方文档和源码注释为准。</span></div><div class="callout-body"></div></aside>
+<h2 id="sec-1-u8-heading" class="unnumbered"><span class="anchor-inline" id="sec-1-u8"></span>本章小结</h2>
+<p>格式化函数的难处，不只是把一个数变成字符。它要在文本、类型和输出三者之间建立可靠的衔接：格式串描述意图，参数存储保持类型信息，writer 把值和意图合成为字节。<code>printf</code> 把这份衔接放在类型系统的边缘，iostreams 把它放在流对象上，手写拼接则交给每一位调用者。{fmt} 选择把这些责任重新切开，并用一套统一的协议连接起来。</p>
+<h2 id="sec-1-u9-heading" class="unnumbered"><span class="anchor-inline" id="sec-1-u9"></span>思考与练习</h2>
+<ol>
+<li>用 <code>-Wformat=2</code> 编译一个故意把 <code>%d</code> 传给 <code>double</code> 的程序。把 <code>printf</code> 的格式串换成一个运行期 <code>const char*</code> 变量后，再观察诊断是否还在。解释这个变化说明了什么。</li>
+<li>写出一个 iostream 版本的程序，用三行输出对齐的表格：左对齐名称、右对齐整数、固定两位小数。数一数你在三次输出之间重设了多少个流状态。</li>
+<li>观察下面的表达式，指出每个 <code>{}</code> 分别对应哪个实参：<code>fmt::format(&quot;{1} {0} {1}&quot;, &quot;a&quot;, &quot;b&quot;)</code>。再查一查，能否在同一个格式串里混用 <code>{}</code> 与 <code>{0}</code>，为什么。</li>
+<li>假如你要为一个日志系统设计接口，格式串来自配置文件。你会如何在运行期检查与编译期检查之间安排入口？把你的选择写成三条 API 约束。</li>
+</ol>
+</div></article>

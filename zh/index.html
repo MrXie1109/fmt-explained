@@ -1,291 +1,88 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{fmt} Explained · 分块 HTML 阅读版</title>
-<style>
-body{font-family:system-ui,'Segoe UI','Microsoft YaHei',sans-serif;max-width:56rem;margin:3rem auto;padding:0 1.5rem;line-height:1.7;color:#221d19;background:#faf7f0}
-h1{font-size:2.2rem;line-height:1.25;margin-bottom:.4rem} .sub{color:#6d5f54;margin-top:0}
-a{color:#9d3b22} .note{background:#f0e8dc;border-left:4px solid #b9512d;padding:.8rem 1rem;margin:1.6rem 0}
-.toc{list-style:none;padding-left:0;margin-top:1rem} .toc li{margin:.25rem 0}
-.toc .lvl1{font-weight:700;font-size:1.1rem;margin-top:1.4rem} .toc .lvl2{margin-left:1rem;font-weight:600} .toc .lvl3{margin-left:2.3rem;font-size:.9rem} .toc .lvl3 a{color:#66574b;text-decoration:none}
-.toc a{text-decoration:none} .toc a:hover{text-decoration:underline}
-</style></head><body>
-<h1>{fmt} Explained</h1>
-<p class="sub">从模板元编程到现代 C++ 格式化引擎</p>
-<div class="note">这是按章分块的 HTML 阅读版：每个链接只让浏览器分页一章，避免整本 360 页单页导致标签页崩溃。整本书的合并 PDF 见 GitHub Release 1e：<a href="https://github.com/MrXie1109/fmt-explained/releases/download/1e/fmt-explained-zh.pdf">fmt-explained-zh.pdf</a>。如果只按章节阅读，从 <a href="chunks/prelim.html">封面与前置页</a> 或 <a href="chunks/toc.html">目录</a> 开始。</div>
-<ol class="toc">
-<li class="lvl1"><a href="chunks/preface.html#preface">前言：把库当成书来读</a></li>
-<li class="lvl1"><a href="chunks/guide.html#guide">阅读指南：三条路径与一台实验机</a></li>
-<li class="lvl1"><a href="chunks/opener-part-1.html#part-1">PART I · 铺垫：模板、类型与编译期</a></li>
-<li class="lvl2"><a href="chunks/ch-01.html#ch-01">第 1 章 · 格式化的三重困境</a></li>
-<li class="lvl3"><a href="chunks/ch-01.html#sec-1-1">1.1 一个函数身上的三份工作</a></li>
-<li class="lvl3"><a href="chunks/ch-01.html#sec-1-2">1.2 printf 的契约靠人记住</a></li>
-<li class="lvl3"><a href="chunks/ch-01.html#sec-1-3">1.3 iostreams：类型正确之后</a></li>
-<li class="lvl3"><a href="chunks/ch-01.html#sec-1-4">1.4 字符串拼接的错觉</a></li>
-<li class="lvl3"><a href="chunks/ch-01.html#sec-1-5">1.5 评价格式化库的五个坐标</a></li>
-<li class="lvl3"><a href="chunks/ch-01.html#sec-1-6">1.6 {fmt} 的选择</a></li>
-<li class="lvl3"><a href="chunks/ch-01.html#sec-1-7">1.7 源码坐标与版本</a></li>
-<li class="lvl2"><a href="chunks/ch-02.html#ch-02">第 2 章 · 类型、值与转发</a></li>
-<li class="lvl3"><a href="chunks/ch-02.html#sec-2-1">2.1 表达式有类型，也有值类别</a></li>
-<li class="lvl3"><a href="chunks/ch-02.html#sec-2-2">2.2 引用折叠与转发引用</a></li>
-<li class="lvl3"><a href="chunks/ch-02.html#sec-2-3">2.3 推导剥掉了什么</a></li>
-<li class="lvl3"><a href="chunks/ch-02.html#sec-2-4">2.4 把第一个参数留在推导之外</a></li>
-<li class="lvl3"><a href="chunks/ch-02.html#sec-2-5">2.5 内置值被复制，字符串和自定义对象被指向</a></li>
-<li class="lvl3"><a href="chunks/ch-02.html#sec-2-6">2.6 对象的 const 与 formatter 的 const</a></li>
-<li class="lvl3"><a href="chunks/ch-02.html#sec-2-7">2.7 一条可运行的转发链</a></li>
-<li class="lvl2"><a href="chunks/ch-03.html#ch-03">第 3 章 · 模板、实例化与特化</a></li>
-<li class="lvl3"><a href="chunks/ch-03.html#sec-3-1">3.1 模板是生成代码的配方</a></li>
-<li class="lvl3"><a href="chunks/ch-03.html#sec-3-2">3.2 两阶段查找与依赖名</a></li>
-<li class="lvl3"><a href="chunks/ch-03.html#sec-3-3">3.3 formatter 的主模板是“关闭的门”</a></li>
-<li class="lvl3"><a href="chunks/ch-03.html#sec-3-4">3.4 一个完整的枚举格式化器</a></li>
-<li class="lvl3"><a href="chunks/ch-03.html#sec-3-5">3.5 偏特化、继承与接口兼容</a></li>
-<li class="lvl3"><a href="chunks/ch-03.html#sec-3-6">3.6 内置 formatter 为什么也遵守同一套协议</a></li>
-<li class="lvl2"><a href="chunks/ch-04.html#ch-04">第 4 章 · 参数包、折叠与索引</a></li>
-<li class="lvl3"><a href="chunks/ch-04.html#sec-4-1">4.1 包与展开</a></li>
-<li class="lvl3"><a href="chunks/ch-04.html#sec-4-2">4.2 包可以出现在哪里</a></li>
-<li class="lvl3"><a href="chunks/ch-04.html#sec-4-3">4.3 从下标到元素</a></li>
-<li class="lvl3"><a href="chunks/ch-04.html#sec-4-4">4.4 按索引访问一组参数</a></li>
-<li class="lvl3"><a href="chunks/ch-04.html#sec-4-5">4.5 索引序列：把一个包变成另一个包</a></li>
-<li class="lvl3"><a href="chunks/ch-04.html#sec-4-6">4.6 包在运行时还剩什么</a></li>
-<li class="lvl2"><a href="chunks/ch-05.html#ch-05">第 5 章 · 类型特征、SFINAE 与 concepts</a></li>
-<li class="lvl3"><a href="chunks/ch-05.html#sec-5-1">5.1 类型特征就是编译期的函数</a></li>
-<li class="lvl3"><a href="chunks/ch-05.html#sec-5-2">5.2 SFINAE：替换失败不是错误</a></li>
-<li class="lvl3"><a href="chunks/ch-05.html#sec-5-3">5.3 void t 与检测惯用法</a></li>
-<li class="lvl3"><a href="chunks/ch-05.html#sec-5-4">5.4 type mapper：一张编译期的查表</a></li>
-<li class="lvl3"><a href="chunks/ch-05.html#sec-5-5">5.5 concepts 的到来</a></li>
-<li class="lvl3"><a href="chunks/ch-05.html#sec-5-6">5.6 为什么 type mapper 不用 requires 重写</a></li>
-<li class="lvl2"><a href="chunks/ch-06.html#ch-06">第 6 章 · constexpr、consteval 与编译期字符串</a></li>
-<li class="lvl3"><a href="chunks/ch-06.html#sec-6-1">6.1 从“常量表达式”到“任意常量求值”</a></li>
-<li class="lvl3"><a href="chunks/ch-06.html#sec-6-2">6.2 consteval 与“立即函数”</a></li>
-<li class="lvl3"><a href="chunks/ch-06.html#sec-6-3">6.3 让常量求值以错误结束</a></li>
-<li class="lvl3"><a href="chunks/ch-06.html#sec-6-4">6.4 fstring 的 consteval 构造</a></li>
-<li class="lvl3"><a href="chunks/ch-06.html#sec-6-5">6.5 运行期逃逸口与旧式 FMT STRING</a></li>
-<li class="lvl3"><a href="chunks/ch-06.html#sec-6-6">6.6 类类型的非类型模板参数</a></li>
-<li class="lvl3"><a href="chunks/ch-06.html#sec-6-7">6.7 编译期不是免费的</a></li>
-<li class="lvl2"><a href="chunks/ch-07.html#ch-07">第 7 章 · 在编译期读一行格式串</a></li>
-<li class="lvl3"><a href="chunks/ch-07.html#sec-7-1">7.1 回调式解析器</a></li>
-<li class="lvl3"><a href="chunks/ch-07.html#sec-7-2">7.2 花括号的两套转义</a></li>
-<li class="lvl3"><a href="chunks/ch-07.html#sec-7-3">7.3 自动编号与手动编号为什么不能混</a></li>
-<li class="lvl3"><a href="chunks/ch-07.html#sec-7-4">7.4 编译期检查器：三张表</a></li>
-<li class="lvl3"><a href="chunks/ch-07.html#sec-7-5">7.5 invoke parse 为什么只检查，不保存状态</a></li>
-<li class="lvl3"><a href="chunks/ch-07.html#sec-7-6">7.6 编译期检查能抓住什么</a></li>
-<li class="lvl3"><a href="chunks/ch-07.html#sec-7-7">7.7 一次编译失败的阅读练习</a></li>
-<li class="lvl2"><a href="chunks/ch-08.html#ch-08">第 8 章 · 类型擦除、访问者与输出迭代器</a></li>
-<li class="lvl3"><a href="chunks/ch-08.html#sec-8-1">8.1 一个枚举标签加一个联合体</a></li>
-<li class="lvl3"><a href="chunks/ch-08.html#sec-8-2">8.2 basic format arg：带标签的视图</a></li>
-<li class="lvl3"><a href="chunks/ch-08.html#sec-8-3">8.3 自定义类型的特殊通道</a></li>
-<li class="lvl3"><a href="chunks/ch-08.html#sec-8-4">8.4 参数视图与描述符</a></li>
-<li class="lvl3"><a href="chunks/ch-08.html#sec-8-5">8.5 输出端：迭代器与缓冲区</a></li>
-<li class="lvl3"><a href="chunks/ch-08.html#sec-8-6">8.6 异常与不抛异常的边界</a></li>
-<li class="lvl3"><a href="chunks/ch-08.html#sec-8-7">8.7 这套取舍带来了什么</a></li>
-<li class="lvl1"><a href="chunks/opener-part-2.html#part-2">PART II · 正篇：解析 {fmt}</a></li>
-<li class="lvl2"><a href="chunks/ch-09.html#ch-09">第 9 章 · 认识 {fmt}：设计、版本与仓库</a></li>
-<li class="lvl3"><a href="chunks/ch-09.html#sec-9-1">9.1 这是一个怎样的库</a></li>
-<li class="lvl3"><a href="chunks/ch-09.html#sec-9-2">9.2 版本坐标：12.x 在 2026 年的位置</a></li>
-<li class="lvl3"><a href="chunks/ch-09.html#sec-9-3">9.3 仓库在哪里：四张地图</a></li>
-<li class="lvl3"><a href="chunks/ch-09.html#sec-9-4">9.4 头文件的职责</a></li>
-<li class="lvl3"><a href="chunks/ch-09.html#sec-9-5">9.5 命名空间、版本号与 ABI</a></li>
-<li class="lvl3"><a href="chunks/ch-09.html#sec-9-6">9.6 第一个程序，两条构建路径</a></li>
-<li class="lvl3"><a href="chunks/ch-09.html#sec-9-7">9.7 怎样读剩下的部分</a></li>
-<li class="lvl2"><a href="chunks/ch-10.html#ch-10">第 10 章 · API 全景：一次格式化调用</a></li>
-<li class="lvl3"><a href="chunks/ch-10.html#sec-10-1">10.1 出口一览</a></li>
-<li class="lvl3"><a href="chunks/ch-10.html#sec-10-2">10.2 返回字符串的入口</a></li>
-<li class="lvl3"><a href="chunks/ch-10.html#sec-10-3">10.3 写进已有的输出</a></li>
-<li class="lvl3"><a href="chunks/ch-10.html#sec-10-4">10.4 限制长度与只计算长度</a></li>
-<li class="lvl3"><a href="chunks/ch-10.html#sec-10-5">10.5 直接输出：print 与 println</a></li>
-<li class="lvl3"><a href="chunks/ch-10.html#sec-10-6">10.6 运行期边界：vformat 与 format args</a></li>
-<li class="lvl3"><a href="chunks/ch-10.html#sec-10-7">10.7 错误处理与编译选项</a></li>
-<li class="lvl3"><a href="chunks/ch-10.html#sec-10-8">10.8 一次 fmt::format 的完整调用链</a></li>
-<li class="lvl3"><a href="chunks/ch-10.html#sec-10-9">10.9 选择哪一个入口</a></li>
-<li class="lvl2"><a href="chunks/ch-11.html#ch-11">第 11 章 · 格式串：一门小语言</a></li>
-<li class="lvl3"><a href="chunks/ch-11.html#sec-11-1">11.1 替换字段的语法</a></li>
-<li class="lvl3"><a href="chunks/ch-11.html#sec-11-2">11.2 三种参数引用方式</a></li>
-<li class="lvl3"><a href="chunks/ch-11.html#sec-11-3">11.3 格式说明符的语法与状态</a></li>
-<li class="lvl3"><a href="chunks/ch-11.html#sec-11-4">11.4 对齐、符号与替代形式</a></li>
-<li class="lvl3"><a href="chunks/ch-11.html#sec-11-5">11.5 宽度、精度与显示宽度</a></li>
-<li class="lvl3"><a href="chunks/ch-11.html#sec-11-6">11.6 呈现类型的分工</a></li>
-<li class="lvl3"><a href="chunks/ch-11.html#sec-11-7">11.7 解析器里的类型检查</a></li>
-<li class="lvl2"><a href="chunks/ch-12.html#ch-12">第 12 章 · 实参的旅程：从参数包到类型擦除</a></li>
-<li class="lvl3"><a href="chunks/ch-12.html#sec-12-1">12.1 类型标签占四位</a></li>
-<li class="lvl3"><a href="chunks/ch-12.html#sec-12-2">12.2 value 联合体中的存放方式</a></li>
-<li class="lvl3"><a href="chunks/ch-12.html#sec-12-3">12.3 format arg store 的两种长相</a></li>
-<li class="lvl3"><a href="chunks/ch-12.html#sec-12-4">12.4 描述符的位运算</a></li>
-<li class="lvl3"><a href="chunks/ch-12.html#sec-12-5">12.5 命名参数怎样被找到</a></li>
-<li class="lvl3"><a href="chunks/ch-12.html#sec-12-6">12.6 dynamic format arg store：需要活得更久时</a></li>
-<li class="lvl3"><a href="chunks/ch-12.html#sec-12-7">12.7 布局带来的几个实践结论</a></li>
-<li class="lvl2"><a href="chunks/ch-13.html#ch-13">第 13 章 · 编译期检查：让错误提前发生</a></li>
-<li class="lvl3"><a href="chunks/ch-13.html#sec-13-1">13.1 format string 的两个身份</a></li>
-<li class="lvl3"><a href="chunks/ch-13.html#sec-13-2">13.2 consteval 构造里发生了什么</a></li>
-<li class="lvl3"><a href="chunks/ch-13.html#sec-13-3">13.3 检查器如何复用 formatter::parse</a></li>
-<li class="lvl3"><a href="chunks/ch-13.html#sec-13-4">13.4 编译期能查什么，运行期还查什么</a></li>
-<li class="lvl3"><a href="chunks/ch-13.html#sec-13-5">13.5 一次检查的生命周期</a></li>
-<li class="lvl3"><a href="chunks/ch-13.html#sec-13-6">13.6 错误信息怎样阅读</a></li>
-<li class="lvl2"><a href="chunks/ch-14.html#ch-14">第 14 章 · 运行时分派：format_handler 与 arg_formatter</a></li>
-<li class="lvl3"><a href="chunks/ch-14.html#sec-14-1">14.1 vformat to 的两个入口</a></li>
-<li class="lvl3"><a href="chunks/ch-14.html#sec-14-2">14.2 on text、on arg id、on replacement field</a></li>
-<li class="lvl3"><a href="chunks/ch-14.html#sec-14-3">14.3 on format specs：先自定义，后通用</a></li>
-<li class="lvl3"><a href="chunks/ch-14.html#sec-14-4">14.4 内置类型的 visit 分支</a></li>
-<li class="lvl3"><a href="chunks/ch-14.html#sec-14-5">14.5 context 与字符类型</a></li>
-<li class="lvl3"><a href="chunks/ch-14.html#sec-14-6">14.6 一次带所有分支的调用</a></li>
-<li class="lvl2"><a href="chunks/ch-15.html#ch-15">第 15 章 · 数字与文本：写入器的工艺</a></li>
-<li class="lvl3"><a href="chunks/ch-15.html#sec-15-1">15.1 write 重载的形状</a></li>
-<li class="lvl3"><a href="chunks/ch-15.html#sec-15-2">15.2 整数的符号、绝对值与前缀</a></li>
-<li class="lvl3"><a href="chunks/ch-15.html#sec-15-3">15.3 填充顺序与零填充</a></li>
-<li class="lvl3"><a href="chunks/ch-15.html#sec-15-4">15.4 字符串：宽度用显示列，截断用显示列</a></li>
-<li class="lvl3"><a href="chunks/ch-15.html#sec-15-5">15.5 字符、布尔、指针与空字符串</a></li>
-<li class="lvl3"><a href="chunks/ch-15.html#sec-15-6">15.6 转义与 debug 表示</a></li>
-<li class="lvl2"><a href="chunks/ch-16.html#ch-16">第 16 章 · 浮点数：短、准、快</a></li>
-<li class="lvl3"><a href="chunks/ch-16.html#sec-16-1">16.1 二进制浮点的形状</a></li>
-<li class="lvl3"><a href="chunks/ch-16.html#sec-16-2">16.2 Dragonbox 在 {fmt} 中的位置</a></li>
-<li class="lvl3"><a href="chunks/ch-16.html#sec-16-3">16.3 有精度要求的转换</a></li>
-<li class="lvl3"><a href="chunks/ch-16.html#sec-16-4">16.4 符号、非有限值与负零</a></li>
-<li class="lvl3"><a href="chunks/ch-16.html#sec-16-5">16.5 locale、分组与小数点</a></li>
-<li class="lvl3"><a href="chunks/ch-16.html#sec-16-6">16.6 正确性、测试与性能</a></li>
-<li class="lvl2"><a href="chunks/ch-17.html#ch-17">第 17 章 · formatter 协议与扩展点</a></li>
-<li class="lvl3"><a href="chunks/ch-17.html#sec-17-1">17.1 协议的准确形状</a></li>
-<li class="lvl3"><a href="chunks/ch-17.html#sec-17-2">17.2 format as：最省事的适配</a></li>
-<li class="lvl3"><a href="chunks/ch-17.html#sec-17-3">17.3 继承一个内置 formatter</a></li>
-<li class="lvl3"><a href="chunks/ch-17.html#sec-17-4">17.4 组合 formatter 与嵌套规格</a></li>
-<li class="lvl3"><a href="chunks/ch-17.html#sec-17-5">17.5 什么时候 format as 更好</a></li>
-<li class="lvl3"><a href="chunks/ch-17.html#sec-17-6">17.6 编译期检查与自定义 formatter 的配合</a></li>
-<li class="lvl2"><a href="chunks/ch-18.html#ch-18">第 18 章 · 范围、元组与标准库</a></li>
-<li class="lvl3"><a href="chunks/ch-18.html#sec-18-1">18.1 Range 的默认长相</a></li>
-<li class="lvl3"><a href="chunks/ch-18.html#sec-18-2">18.2 range format spec 的语法</a></li>
-<li class="lvl3"><a href="chunks/ch-18.html#sec-18-3">18.3 range formatter 的解析与输出</a></li>
-<li class="lvl3"><a href="chunks/ch-18.html#sec-18-4">18.4 tuple 与 join</a></li>
-<li class="lvl3"><a href="chunks/ch-18.html#sec-18-5">18.5 fmt/std.h：剩下那些标准库类型</a></li>
-<li class="lvl2"><a href="chunks/ch-19.html#ch-19">第 19 章 · Chrono、颜色与输出适配器</a></li>
-<li class="lvl3"><a href="chunks/ch-19.html#sec-19-1">19.1 Chrono：另一套格式语言</a></li>
-<li class="lvl3"><a href="chunks/ch-19.html#sec-19-2">19.2 颜色与文本样式</a></li>
-<li class="lvl3"><a href="chunks/ch-19.html#sec-19-3">19.3 printf：在旧语言上复用新引擎</a></li>
-<li class="lvl3"><a href="chunks/ch-19.html#sec-19-4">19.4 ostream：让旧类型加入新协议</a></li>
-<li class="lvl3"><a href="chunks/ch-19.html#sec-19-5">19.5 宽字符与 C 接口</a></li>
-<li class="lvl3"><a href="chunks/ch-19.html#sec-19-6">19.6 操作系统的文件接口</a></li>
-<li class="lvl2"><a href="chunks/ch-20.html#ch-20">第 20 章 · 编译期格式化与工程权衡</a></li>
-<li class="lvl3"><a href="chunks/ch-20.html#sec-20-1">20.1 FMT COMPILE 的入口</a></li>
-<li class="lvl3"><a href="chunks/ch-20.html#sec-20-2">20.2 节点是什么</a></li>
-<li class="lvl3"><a href="chunks/ch-20.html#sec-20-3">20.3 编译期代码能快多少</a></li>
-<li class="lvl3"><a href="chunks/ch-20.html#sec-20-4">20.4 什么情况下无法编译期化</a></li>
-<li class="lvl3"><a href="chunks/ch-20.html#sec-20-5">20.5 放回工程：构建模式与体积选项</a></li>
-<li class="lvl3"><a href="chunks/ch-20.html#sec-20-6">20.6 12.x 的接口变化与迁移提醒</a></li>
-<li class="lvl1"><a href="chunks/opener-part-3.html#part-3">PART III · 造物：写一个低配版 {fmt}</a></li>
-<li class="lvl2"><a href="chunks/ch-21.html#ch-21">第 21 章 · 规格、路线图与测试台</a></li>
-<li class="lvl3"><a href="chunks/ch-21.html#sec-21-1">21.1 功能边界</a></li>
-<li class="lvl3"><a href="chunks/ch-21.html#sec-21-2">21.2 分层的决定</a></li>
-<li class="lvl3"><a href="chunks/ch-21.html#sec-21-3">21.3 目录与工具链</a></li>
-<li class="lvl3"><a href="chunks/ch-21.html#sec-21-4">21.4 先定测试，再写实现</a></li>
-<li class="lvl2"><a href="chunks/ch-22.html#ch-22">第 22 章 · 骨架：从 hello, {} 开始</a></li>
-<li class="lvl3"><a href="chunks/ch-22.html#sec-22-1">22.1 把参数放进统一的抽屉</a></li>
-<li class="lvl3"><a href="chunks/ch-22.html#sec-22-2">22.2 一次最小扫描</a></li>
-<li class="lvl3"><a href="chunks/ch-22.html#sec-22-3">22.3 它为什么不应该只是一轮 string::replace</a></li>
-<li class="lvl3"><a href="chunks/ch-22.html#sec-22-4">22.4 用测试钉住行为</a></li>
-<li class="lvl3"><a href="chunks/ch-22.html#sec-22-5">22.5 骨架跑通后的检查清单</a></li>
-<li class="lvl2"><a href="chunks/ch-23.html#ch-23">第 23 章 · 解析器：格式串的两种读法</a></li>
-<li class="lvl3"><a href="chunks/ch-23.html#sec-23-1">23.1 format specs 先定义</a></li>
-<li class="lvl3"><a href="chunks/ch-23.html#sec-23-2">23.2 读一个参数标识</a></li>
-<li class="lvl3"><a href="chunks/ch-23.html#sec-23-3">23.3 说明符的顺序</a></li>
-<li class="lvl3"><a href="chunks/ch-23.html#sec-23-4">23.4 动态宽度与精度</a></li>
-<li class="lvl3"><a href="chunks/ch-23.html#sec-23-5">23.5 编译期与运行期的共享与分叉</a></li>
-<li class="lvl2"><a href="chunks/ch-24.html#ch-24">第 24 章 · 参数仓库：类型擦除的抽屉</a></li>
-<li class="lvl3"><a href="chunks/ch-24.html#sec-24-1">24.1 标签与五个抽屉</a></li>
-<li class="lvl3"><a href="chunks/ch-24.html#sec-24-2">24.2 arg view 与 arg store</a></li>
-<li class="lvl3"><a href="chunks/ch-24.html#sec-24-3">24.3 与 {fmt} 的布局差异</a></li>
-<li class="lvl3"><a href="chunks/ch-24.html#sec-24-4">24.4 自定义类型的地址</a></li>
-<li class="lvl3"><a href="chunks/ch-24.html#sec-24-5">24.5 生命周期再确认</a></li>
-<li class="lvl2"><a href="chunks/ch-25.html#ch-25">第 25 章 · 数字与字符串的写入</a></li>
-<li class="lvl3"><a href="chunks/ch-25.html#sec-25-1">25.1 整数：先算符号与绝对值</a></li>
-<li class="lvl3"><a href="chunks/ch-25.html#sec-25-2">25.2 填充、对齐与零填充</a></li>
-<li class="lvl3"><a href="chunks/ch-25.html#sec-25-3">25.3 字符串与显示宽度</a></li>
-<li class="lvl3"><a href="chunks/ch-25.html#sec-25-4">25.4 谁负责把输出写出</a></li>
-<li class="lvl2"><a href="chunks/ch-26.html#ch-26">第 26 章 · 浮点：借力 std::to_chars</a></li>
-<li class="lvl3"><a href="chunks/ch-26.html#sec-26-1">26.1 存进联合体的浮点还带着宽度</a></li>
-<li class="lvl3"><a href="chunks/ch-26.html#sec-26-2">26.2 各种呈现类型</a></li>
-<li class="lvl3"><a href="chunks/ch-26.html#sec-26-3">26.3 重排最短表示：为什么 to chars 还不够</a></li>
-<li class="lvl3"><a href="chunks/ch-26.html#sec-26-4">26.4 精度、缺省值与大写</a></li>
-<li class="lvl3"><a href="chunks/ch-26.html#sec-26-5">26.5 与 Dragonbox 的差距</a></li>
-<li class="lvl2"><a href="chunks/ch-27.html#ch-27">第 27 章 · 自定义类型与扩展协议</a></li>
-<li class="lvl3"><a href="chunks/ch-27.html#sec-27-1">27.1 mini 的协议与 fmt 的差别</a></li>
-<li class="lvl3"><a href="chunks/ch-27.html#sec-27-2">27.2 自定义类型的运行期路径</a></li>
-<li class="lvl3"><a href="chunks/ch-27.html#sec-27-3">27.3 编译期可调用与运行期正确</a></li>
-<li class="lvl3"><a href="chunks/ch-27.html#sec-27-4">27.4 为什么 mini 不支持 format as</a></li>
-<li class="lvl3"><a href="chunks/ch-27.html#sec-27-5">27.5 一个带继承的替代写法</a></li>
-<li class="lvl2"><a href="chunks/ch-28.html#ch-28">第 28 章 · 编译期校验：consteval 的格式串</a></li>
-<li class="lvl3"><a href="chunks/ch-28.html#sec-28-1">28.1 format string 的不可推导上下文</a></li>
-<li class="lvl3"><a href="chunks/ch-28.html#sec-28-2">28.2 consteval 构造函数</a></li>
-<li class="lvl3"><a href="chunks/ch-28.html#sec-28-3">28.3 compile checker 的三张表</a></li>
-<li class="lvl3"><a href="chunks/ch-28.html#sec-28-4">28.4 runtime 名字造成的例外</a></li>
-<li class="lvl3"><a href="chunks/ch-28.html#sec-28-5">28.5 正例与反例测试</a></li>
-<li class="lvl3"><a href="chunks/ch-28.html#sec-28-6">28.6 检查的边界与成本</a></li>
-<li class="lvl2"><a href="chunks/ch-29.html#ch-29">第 29 章 · 命名参数与动态参数存储</a></li>
-<li class="lvl3"><a href="chunks/ch-29.html#sec-29-1">29.1 两种命名参数</a></li>
-<li class="lvl3"><a href="chunks/ch-29.html#sec-29-2">29.2 名字表与查找</a></li>
-<li class="lvl3"><a href="chunks/ch-29.html#sec-29-3">29.3 静态名字怎样进入检查器</a></li>
-<li class="lvl3"><a href="chunks/ch-29.html#sec-29-4">29.4 dynamic format arg store 的所有权</a></li>
-<li class="lvl3"><a href="chunks/ch-29.html#sec-29-5">29.5 名字与格式化规格的交互</a></li>
-<li class="lvl2"><a href="chunks/ch-30.html#ch-30">第 30 章 · 容器与元组：留给读者的扩展</a></li>
-<li class="lvl3"><a href="chunks/ch-30.html#sec-30-1">30.1 完整 range 格式化的四层问题</a></li>
-<li class="lvl3"><a href="chunks/ch-30.html#sec-30-2">30.2 一个可工作的受限 range formatter</a></li>
-<li class="lvl3"><a href="chunks/ch-30.html#sec-30-3">30.3 如果继续做：tuple 与泛型</a></li>
-<li class="lvl3"><a href="chunks/ch-30.html#sec-30-4">30.4 与 {fmt} 的对照要点</a></li>
-<li class="lvl2"><a href="chunks/ch-31.html#ch-31">第 31 章 · 编译期计划：MINI_COMPILE</a></li>
-<li class="lvl3"><a href="chunks/ch-31.html#sec-31-1">31.1 fixed string 与  mcf</a></li>
-<li class="lvl3"><a href="chunks/ch-31.html#sec-31-2">31.2 compiled plan 的形状</a></li>
-<li class="lvl3"><a href="chunks/ch-31.html#sec-31-3">31.3 重放：没有扫描，仍有类型擦除</a></li>
-<li class="lvl3"><a href="chunks/ch-31.html#sec-31-4">31.4 回退：哪些情况用不上计划</a></li>
-<li class="lvl3"><a href="chunks/ch-31.html#sec-31-5">31.5 与 FMT COMPILE 的比较</a></li>
-<li class="lvl2"><a href="chunks/ch-32.html#ch-32">第 32 章 · 还差多少：差异、测试与进阶路线</a></li>
-<li class="lvl3"><a href="chunks/ch-32.html#sec-32-1">32.1 一张诚实的差异表</a></li>
-<li class="lvl3"><a href="chunks/ch-32.html#sec-32-2">32.2 测试结果与它们的意义</a></li>
-<li class="lvl3"><a href="chunks/ch-32.html#sec-32-3">32.3 性能：单台机器上的一个切面</a></li>
-<li class="lvl3"><a href="chunks/ch-32.html#sec-32-4">32.4 七个可以继续的方向</a></li>
-<li class="lvl3"><a href="chunks/ch-32.html#sec-32-5">32.5 再读 {fmt} 的路线</a></li>
-<li class="lvl1"><a href="chunks/opener-appendices.html#appendices">附录与工具</a></li>
-<li class="lvl2"><a href="chunks/app-a.html#app-a">附录 A · 实验环境与复现</a></li>
-<li class="lvl3"><a href="chunks/app-a.html#sec-A-1">A.1 目录与版本</a></li>
-<li class="lvl3"><a href="chunks/app-a.html#sec-A-2">A.2 编译器与 C++ 示例</a></li>
-<li class="lvl3"><a href="chunks/app-a.html#sec-A-3">A.3 实测输出与探针</a></li>
-<li class="lvl3"><a href="chunks/app-a.html#sec-A-4">A.4 构建 HTML 与 PDF</a></li>
-<li class="lvl3"><a href="chunks/app-a.html#sec-A-5">A.5 字体与许可</a></li>
-<li class="lvl3"><a href="chunks/app-a.html#sec-A-6">A.6 最小排错清单</a></li>
-<li class="lvl2"><a href="chunks/app-b.html#app-b">附录 B · 格式说明符速查</a></li>
-<li class="lvl3"><a href="chunks/app-b.html#sec-B-1">B.1 替换字段</a></li>
-<li class="lvl3"><a href="chunks/app-b.html#sec-B-2">B.2 通用格式说明符</a></li>
-<li class="lvl3"><a href="chunks/app-b.html#sec-B-3">B.3 选项含义</a></li>
-<li class="lvl3"><a href="chunks/app-b.html#sec-B-4">B.4 呈现类型</a></li>
-<li class="lvl3"><a href="chunks/app-b.html#sec-B-5">B.5 浮点默认与 to chars 的差别</a></li>
-<li class="lvl3"><a href="chunks/app-b.html#sec-B-6">B.6 字符串宽度与精度</a></li>
-<li class="lvl3"><a href="chunks/app-b.html#sec-B-7">B.7 范围与 chrono（仅 {fmt}）</a></li>
-<li class="lvl2"><a href="chunks/app-c.html#app-c">附录 C · {fmt} 12.2.1 API 速查</a></li>
-<li class="lvl3"><a href="chunks/app-c.html#sec-C-1">C.1 头文件</a></li>
-<li class="lvl3"><a href="chunks/app-c.html#sec-C-2">C.2 返回字符串或写入输出</a></li>
-<li class="lvl3"><a href="chunks/app-c.html#sec-C-3">C.3 参数与格式串</a></li>
-<li class="lvl3"><a href="chunks/app-c.html#sec-C-4">C.4 自定义格式化器</a></li>
-<li class="lvl3"><a href="chunks/app-c.html#sec-C-5">C.5 编译期检查与编译</a></li>
-<li class="lvl3"><a href="chunks/app-c.html#sec-C-6">C.6 错误、locales 与宏</a></li>
-<li class="lvl2"><a href="chunks/app-d.html#app-d">附录 D · 思考题选答</a></li>
-<li class="lvl3"><a href="chunks/app-d.html#sec-D-1">D.1 第一部分</a></li>
-<li class="lvl3"><a href="chunks/app-d.html#sec-D-2">D.2 第二部分</a></li>
-<li class="lvl3"><a href="chunks/app-d.html#sec-D-3">D.3 第三部分</a></li>
-<li class="lvl2"><a href="chunks/app-e.html#app-e">附录 E · 术语表</a></li>
-<li class="lvl2"><a href="chunks/app-f.html#app-f">附录 F · 源码坐标与延伸阅读</a></li>
-<li class="lvl3"><a href="chunks/app-f.html#sec-F-1">F.1 {fmt} 核心位置</a></li>
-<li class="lvl3"><a href="chunks/app-f.html#sec-F-2">F.2 mini::fmt 的位置</a></li>
-<li class="lvl3"><a href="chunks/app-f.html#sec-F-3">F.3 官方文档与延伸阅读</a></li>
-<li class="lvl3"><a href="chunks/app-f.html#sec-F-4">F.4 读源码的小建议</a></li>
-<li class="lvl2"><a href="chunks/app-g.html#app-g">附录 G · mini::fmt 完整源码</a></li>
-<li class="lvl3"><a href="chunks/app-g.html#sec-G-1">G.1 文件头、错误处理与基础配置</a></li>
-<li class="lvl3"><a href="chunks/app-g.html#sec-G-2">G.2 fixed string、命名参数与 arg 包装</a></li>
-<li class="lvl3"><a href="chunks/app-g.html#sec-G-3">G.3 格式说明 format specs</a></li>
-<li class="lvl3"><a href="chunks/app-g.html#sec-G-4">G.4 类型映射</a></li>
-<li class="lvl3"><a href="chunks/app-g.html#sec-G-5">G.5 formatter 的公开协议类型</a></li>
-<li class="lvl3"><a href="chunks/app-g.html#sec-G-6">G.6 arg view 与 arg store</a></li>
-<li class="lvl3"><a href="chunks/app-g.html#sec-G-7">G.7 拥有所有权的 dynamic format arg store</a></li>
-<li class="lvl3"><a href="chunks/app-g.html#sec-G-8">G.8 运行期与编译期共用的格式串解析器</a></li>
-<li class="lvl3"><a href="chunks/app-g.html#sec-G-9">G.9 编译期校验</a></li>
-<li class="lvl3"><a href="chunks/app-g.html#sec-G-10">G.10 运行期解析、整数与字符串 writer</a></li>
-<li class="lvl3"><a href="chunks/app-g.html#sec-G-11">G.11 最短浮点重排与浮点 writer</a></li>
-<li class="lvl3"><a href="chunks/app-g.html#sec-G-12">G.12 format builtin、动态规格与 vformat to</a></li>
-<li class="lvl3"><a href="chunks/app-g.html#sec-G-13">G.13 编译期格式计划</a></li>
-<li class="lvl3"><a href="chunks/app-g.html#sec-G-14">G.14 公开入口</a></li>
-</ol>
-</body></html>
+<html lang="zh-CN" data-reader="bindery" data-reader-state="loading">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<title>{fmt} Explained — 在线阅读</title>
+<meta name="description" content="《{fmt} Explained》：从模板元编程到现代 C++ 格式化引擎。在线阅读完整全书，按章分页，垂直滚动。">
+<link rel="icon" type="image/svg+xml" href="../reader/favicon.svg">
+<link rel="stylesheet" href="assets/css/pages.css" media="screen">
+<link rel="stylesheet" href="../reader/reader.css" media="screen">
+<noscript>
+  <style>
+    .loading { display: none !important; }
+    .noscript-note { max-width: 40rem; margin: 3rem auto; padding: 1.4rem 1.6rem; background: #fffdf8; border: 1px solid #c9bba9; line-height: 1.6; }
+  </style>
+</noscript>
+<script src="../reader/reader.js" defer></script>
+</head>
+<body class="bindery-body">
+<a class="bindery-skip" href="#main">Skip to reading area</a>
+<div id="app">
+  <header class="topbar" role="banner">
+    <button type="button" class="icon-btn nav-toggle" id="navToggle" aria-label="Toggle contents" aria-controls="sidebar" aria-expanded="true">
+      <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13"/></svg>
+    </button>
+    <a class="brand" href="../" aria-label="{fmt} Explained — 在线阅读 — home">
+      <span class="brand-mark" aria-hidden="true">{fmt}</span><span class="brand-name">Explained</span>
+    </a>
+    <span class="crumb-sep" aria-hidden="true">/</span>
+    <span class="crumb" id="chapterCrumb">Loading…</span>
+    <div class="topbar-tools">
+      <span class="page-status" id="pageStatus" aria-hidden="true"></span>
+      <div class="chapter-stepper" role="group" aria-label="Chapter navigation">
+        <button type="button" class="icon-btn" id="prevBtn" aria-label="Previous chapter" title="Previous chapter (←)" disabled>
+          <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5 6.5 10l5.5 5.5"/></svg>
+        </button>
+        <button type="button" class="icon-btn" id="nextBtn" aria-label="Next chapter" title="Next chapter (→)" disabled>
+          <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m8 4.5 5.5 5.5L8 15.5"/></svg>
+        </button>
+      </div>
+      <a class="topbar-link" id="pdfLink" href="#" target="_blank" rel="noopener">PDF</a>
+      <a class="topbar-link" id="langLink" href="#">中文</a>
+    </div>
+  </header>
+  <div class="read-progress" aria-hidden="true"><span id="progressBar"></span></div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Book contents">
+      <div class="sidebar-inner" id="sidebarInner"></div>
+    </aside>
+    <div class="scrim" id="scrim" hidden></div>
+
+    <main class="main" id="main" tabindex="-1">
+      <div class="stage">
+        <div class="loading" id="loading" role="status" aria-live="polite">
+          <div class="loading-mark"><span class="spinner" aria-hidden="true"></span><span id="loadingKicker">Opening the book</span></div>
+          <p class="loading-title" id="loadingTitle">Preparing the pages…</p>
+          <p class="loading-note" id="loadingNote">Loading the pages prepared for this chapter.</p>
+          <div class="loading-bar" aria-hidden="true"><span></span></div>
+        </div>
+
+        <div class="error-panel" id="errorPanel" hidden>
+          <div class="error-kicker">READER ERROR</div>
+          <h2 id="errorTitle">This chapter could not be typeset.</h2>
+          <p id="errorBody">The pre-rendered pages for this chapter could not be loaded. You can try again, or read the downloaded PDF instead.</p>
+          <div class="error-actions">
+            <button type="button" id="retryBtn">Try again</button>
+            <a id="errorPdf" href="#" target="_blank" rel="noopener">Download PDF</a>
+          </div>
+          <p class="error-detail" id="errorDetail" hidden></p>
+        </div>
+
+        <div id="pages" class="pages" aria-busy="true"></div>
+        <nav id="chapterPager" class="chapter-pager" aria-label="Chapter navigation" hidden></nav>
+      </div>
+    </main>
+  </div>
+</div>
+<noscript>
+  <div class="noscript-note">
+    <strong>This reading view needs JavaScript.</strong> Bindery loads the chapter pages that were pre-paginated at build time.
+    You can <a href="https://github.com/MrXie1109/fmt-explained/releases/download/1e/fmt-explained-zh.pdf">download the PDF edition</a> instead.
+  </div>
+</noscript>
+<div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>

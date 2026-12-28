@@ -18,6 +18,8 @@ h1 span{color:var(--accent)} .lede{font-size:1.15rem;color:var(--muted);max-widt
 .links{display:flex;gap:.8rem;flex-wrap:wrap} .btn{display:inline-block;text-decoration:none;padding:.45rem .8rem;border-radius:5px;font-weight:600}
 .btn.primary{background:var(--accent);color:#fff} .btn.alt{border:1px solid var(--rule);color:var(--ink)}
 footer{margin-top:2.4rem;color:var(--muted);font-size:.9rem} a{color:var(--accent)}
+.reader-note{margin-top:1.3rem;padding:1rem 1.2rem;border:1px dashed var(--rule);border-radius:8px;background:rgba(255,253,248,.58);color:var(--muted);font-size:.94rem;line-height:1.65}
+.reader-note strong{color:var(--ink);font-weight:600} .reader-note a{white-space:nowrap}
 @media(max-width:640px){.grid{grid-template-columns:1fr}h1{font-size:2.4rem}}
 </style>
 </head>
@@ -28,7 +30,8 @@ footer{margin-top:2.4rem;color:var(--muted);font-size:.9rem} a{color:var(--accen
 <hr class="rule">
 <div class="grid">
 <section class="card"><h2>中文版</h2><p>从模板与类型基础，到 {fmt} 源码，再到约 1,700 行的 mini::fmt。</p><div class="links"><a class="btn primary" href="zh/">开始阅读</a><a class="btn alt" href="https://github.com/MrXie1109/fmt-explained/releases/download/1e/fmt-explained-zh.pdf">PDF · 360 页</a></div></section>
-<section class="card"><h2>English edition</h2><p>Foundations, a close reading of {fmt} 12.2.1, and a small formatting library built from scratch.</p><div class="links"><a class="btn primary" href="en/">Start reading</a><a class="btn alt" href="https://github.com/MrXie1109/fmt-explained/releases/download/1e/fmt-explained-en.pdf">PDF · 467 pages</a></div></section>
+<section class="card"><h2>English edition</h2><p>Foundations, a close reading of {fmt} 12.2.1, and a small formatting library built from scratch.</p><div class="links"><a class="btn primary" href="en/">Start reading</a><a class="btn alt" href="https://github.com/MrXie1109/fmt-explained/releases/download/1e/fmt-explained-en.pdf">PDF · 474 pages</a></div></section>
 </div>
+<div class="reader-note"><strong>New online reading experience.</strong> Both editions are now presented by <strong>Bindery Engine 2</strong>: chapters are pre-paginated at build time and served as static pages, so the browser no longer runs Paged.js and cannot hit its layout crashes or memory blow-ups. The reader adds a persistent contents panel, chapter navigation, deep links, and vertically stacked pages that fit the reading column or a phone screen. <a href="https://github.com/MrXie1109/fmt-explained/blob/main/reader/README.md">How Bindery works →</a></div>
 <footer>First edition <strong>1e</strong>. Original work licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>. Third-party components retain their own licenses. <a href="https://github.com/MrXie1109/fmt-explained">Source repository</a>.</footer>
 </main></body></html>

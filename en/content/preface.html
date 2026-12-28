@@ -1,0 +1,50 @@
+<main class="front-matter"><section class="front-section" data-front="preface"><span class="anchor" id="preface"></span><header class="front-opener"><div class="front-label">PREFACE</div><h1 class="front-title"><span class="title-text">Preface: Reading a Library Like a Book</span></h1><p class="front-deck">A long introduction to code, contracts, and patience.</p></header><div class="front-body"><p>This book began with a somewhat stubborn idea: a library used everywhere should hold up to being read from start to finish.</p>
+<p>{fmt} turns up in other people's projects all the time.</p>
+<p>It may sit behind a logging macro, or be pulled in indirectly as the implementation beneath <code>std::format</code>; more often it is simply an entry in a CMake dependency list, a tool taken for granted.</p>
+<p>We write <code>fmt::format(&quot;{}&quot;, x)</code> every day, occasionally hit a very long compiler error or use <code>fmt::runtime</code> to bypass checking, and then get back to work.</p>
+<p>What usually sends someone to read it as a book is curiosity rather than a breakdown: how can one brace in a format string make the compiler report an error?</p>
+<p>How can a runtime formatting function be completely independent of the argument types?</p>
+<p>Why can the same <code>{:&gt;8}</code> apply to both an integer and a string?</p>
+<p>Each answer is straightforward by itself; together they make up a complete design.</p>
+<p>There is an easy way to go astray when reading source code: start at the first line of the first file, look up the syntax whenever a template appears, expand every macro, and skip unrelated branches.</p>
+<p>You end up reading many lines and remembering scattered tricks while missing what the author was weighing.</p>
+<p>Another approach is to ask first: what does a function take, what does it promise to return, and who calls it?</p>
+<p>Follow the call chain, and at each fork ask “why not the other branch?”, then go back and fill in the syntax.</p>
+<p>This book is closer to the second approach.</p>
+<p>The template material in Foundations is not there to show off; each piece gives you permission to read some later source code.</p>
+<p>Every chapter in Inside {fmt} starts, as far as possible, from an observable call or output, moves to a concrete function, and then returns to design trade-offs.</p>
+<p>Build Your Own rebuilds the same structure, so that “I think I understand” becomes “I can make it work, and I can also make it fail the way it should.”</p>
+<p>There are several concrete reasons for choosing {fmt}.</p>
+<p>Its codebase is large enough to contain real engineering complexity, yet not so large that it takes a team to read; its core interface is small and its extension points are clear, which makes each mechanism suitable for separate discussion; and it has had a real influence on the design of formatting and printing in the C++20/23 standard library, so reading it also means reading the history of formatting in modern C++.</p>
+<p>One more point is rarely mentioned: the authors and contributors of {fmt} have put substantial work into portability, compile time, binary size, and older compilers.</p>
+<p>Those branches that look “inelegant” often record a real problem with a compiler or a platform.</p>
+<p>Understanding them gets closer to engineering itself than simply admiring template tricks.</p>
+<p>The book is built around {fmt} 12.2.1, corresponding to commit <code>208219daff58f2a7438f6931cc2ddc358acf33ef</code> from November 7, 2026.</p>
+<p>The reason for pinning a specific version is that the library is still evolving: 12.0 changed wide-character handling and some deprecated interfaces, 12.1 adjusted locale handling and module exports, and 12.2 added a C11 API and a separate module target and made <code>&lt;fmt/core.h&gt;</code> stop providing <code>format</code> by default.</p>
+<p>If your clone has moved on by the time you read this, some line numbers will have shifted and an API may have moved; in that case, trust the <code>git show</code> output in front of you.</p>
+<p>The structure described here remains a basis for understanding the new version.</p>
+<p>We do not aim to stay in sync with the latest commit forever, since that would make the book go stale quickly; we want to give you a version slice that can be checked and replayed.</p>
+<p>The order of the three parts is deliberate.</p>
+<p>Foundations revisits value categories, forwarding, parameter packs, SFINAE, <code>constexpr</code>, type erasure, and output iterators.</p>
+<p>All these topics appear in C++ textbooks, but this book keeps only the parts needed later and connects them to {fmt}'s concrete types wherever possible.</p>
+<p>Inside {fmt} then enters the actual library: it first draws a map of the repository, then follows a single call through the format string, argument store, compile-time checking, runtime dispatch, numeric and text writers, floating-point formatting, the formatter protocol, ranges and tuples, chrono and color, and compile-time formatting.</p>
+<p>Build Your Own does not require any extra library, only a C++20 compiler; you will write a <code>mini::fmt</code> of about 1,700 lines with its own parser, argument view, writers, checker, named arguments, dynamic store, and a compile-time plan.</p>
+<p>Reading and writing alternate, and the abstractions from earlier become concrete in the implementation.</p>
+<p>If you already know C++20, you can skim Foundations quickly and return when an unfamiliar source location comes up; if you are transitioning from C++11/14, read Chapters 2–7 of Foundations in order, especially forwarding references, two-phase lookup, <code>if constexpr</code>, and <code>consteval</code>.</p>
+<p>In Inside {fmt}, the range, chrono, and color chapters can be read on demand; they build on the core protocol and do not affect the main line.</p>
+<p>Build Your Own is best approached hands-on: even if you do not type every line, run mini's tests, break a condition, and see which assertion or compiler error appears.</p>
+<p>All complete code listings in the book come from files in the repository that actually compile.</p>
+<p>To keep the text readable, some excerpts in the body use ellipses, but anything labeled “simplified” or “excerpt” does not pretend to be complete source code.</p>
+<p>This is not a light collection of essays.</p>
+<p>It assumes you are willing to pause when you see a template, write down the actual arguments when you see a macro expansion, and go back to the repository to check whenever you encounter a “why.” Nor does it cover everything: {fmt}'s standard-library compatibility layer, its color and operating-system interfaces, and its many compiler-adaptation details contain enough material on their own to fill a reference manual.</p>
+<p>The book chooses the main line and the principles, leaving the rest to the source and exercises.</p>
+<p>After reading it, you may not be able to recite every field of <code>basic_format_args</code>, but you should be able to answer several harder questions on your own: why format-string checking does not make runtime faster, why the shortest round-trip representation for floating-point values cannot simply use the default <code>to_chars</code> output, why <code>format_args</code> is a dangerous return value, and why a custom formatter's <code>parse</code> must be usable in constant evaluation.</p>
+<p>Finally, a word about how the book was written.</p>
+<p>It was first written in Markdown, then typeset by a custom HTML pipeline and rendered to PDF through Paged.js and Chromium; the body text uses LXGW WenKai Mono, and code and annotations use JetBrains Mono, both monospaced or width-compatible fonts.</p>
+<p>After the first draft of the Chinese manuscript was complete, two independent review agents read the whole Chinese book from the perspectives of language and technical accuracy.</p>
+<p>The technical reviewer checked the book against the repository and compiled the code, while the language reviewer worked specifically on clichés, formulaic phrasing, and unnatural rhythm.</p>
+<p>The English edition then had its own independent cross-review: one reviewer read it for language, fidelity, and house style, and another for technical accuracy and structure; the accepted findings were reconciled and applied in a consolidated revision.</p>
+<p>Readers should attribute errors in the book to the author, not to the reviewers—reviewers help find problems; they do not vouch for the author.</p>
+<p>If you find an error, the most effective feedback is a minimal reproduction, the corresponding {fmt} version, and the sentence on the page; that makes the next edition more reliable than “this seems wrong.”</p>
+<p>Now open a terminal, clone the repository, or turn straight to Chapter 1. Reading source code does not require waiting for a large block of free time; like formatting a string, it can begin with a single line.</p>
+</div></section></main>

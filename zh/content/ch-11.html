@@ -1,0 +1,163 @@
+<article class="chapter" data-chapter="ch-11" data-part="part-2"><span class="anchor" id="ch-11"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART II / CHAPTER 11</span></div><div class="chapter-number" aria-hidden="true">11</div><div class="chapter-heading"><div class="chapter-kicker">第 11 章</div><h1 class="chapter-title"><span class="title-text">格式串：一门小语言</span></h1><p class="chapter-deck">替换字段的语法、格式说明符的状态机，以及宽度和精度背后的嵌套参数。</p></div><div class="objectives"><div class="objectives-label">本章目标 <span>OBJECTIVES</span></div><ul><li>完整掌握替换字段、自动/手动编号与命名参数规则</li><li>逐项理解 fill、align、sign、#、0、width、precision、L 与 type</li><li>读懂 parse_replacement_field 和 parse_format_specs 的实现与错误分支</li></ul></div></header><div class="chapter-body"><p>把格式串单独当作一门语言来读，是理解 {fmt} 最省力的一步。它没有变量声明，没有控制流，词法也只围绕花括号、冒号和几个符号展开；但它的语法足以决定取哪个参数、值按哪种进制或小数形式输出、字段占多宽、在哪里补字符、是否引用 locale。{fmt} 的解析器、检查器与运行时处理器都围绕这一套语法工作。</p>
+<p>这一章从最外层的替换字段开始，逐层进入格式说明符（format spec）。读完以后，你应该能把任何一条不带 chrono 或 range 扩展的格式串拆成五元组：字面量、参数引用、对齐与填充、数值语义、呈现类型，并知道哪些组合会在哪一步被拒绝。</p>
+<h2 id="sec-11-1-heading"><span class="anchor-inline" id="sec-11-1"></span><span class="secnum">11.1</span>替换字段的语法</h2>
+<p>官方语法文档给出的替换字段（replacement field）结构是：</p>
+<figure class="listing language-text"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 11-1</span><span class="listing-caption">替换字段与参数标识</span><span class="listing-file">fmt/doc/syntax.md</span></figcaption><pre tabindex="0"><code>replacement_field ::= "{" [arg_id] [":" format_spec] "}"</code></pre></div><pre class="listing-rest" tabindex="0"><code>arg_id            ::= integer | identifier
+integer           ::= digit+
+identifier        ::= id_start id_continue*
+id_start          ::= "a"..."z" | "A"..."Z" | "_"
+id_continue       ::= id_start | digit
+</code></pre></figure>
+<p>方括号表示可省略。字段为空时，<code>{}</code> 按自动顺序取下一个参数，<code>{:&gt;8}</code> 取下一个参数并使用右对齐、宽度 8。</p>
+<p><code>{0}</code> 与 <code>{name}</code> 是显式引用：前者按从 0 开始的位置，后者按名字查找。</p>
+<p>文字中的左花括号用 <code>{{</code> 表示，右花括号用 <code>}}</code> 表示；它们是<strong>两个字符的转义序列</strong>，不是嵌套字段。</p>
+<p><code>{{{0}}}</code> 的结果是 <code>{42}</code>：第一个 <code>{{</code> 输出字面量 <code>{</code>，中间的 <code>{0}</code> 替换，最后的 <code>}}</code> 输出字面量 <code>}</code>。</p>
+<p>这种紧凑写法在生成 JSON 或代码文本时很常见，也常因为少写一个括号而出错。</p>
+<p>替换字段以 <code>}</code> 结束，但格式说明符内部可以再出现花括号，用于动态宽度与精度：</p>
+<ul>
+<li><code>{:10}</code>：固定宽度 10。</li>
+<li><code>{:{}}</code>：宽度由下一个参数给出，那个参数也参与自动编号；因此它后面的第一个字段用的是再下一个参数。</li>
+<li><code>{:{}d}</code>：宽度动态、类型为十进制整数。</li>
+<li><code>{0:{1}.{2}f}</code>：三个参数，分别给出值、宽度与精度。</li>
+</ul>
+<p>嵌套字段只能写参数引用，不能写完整格式说明符。<code>{:{}d}</code> 里的内层 <code>{}</code> 解析出的只是宽度，不是一个可以带 <code>:.2f</code> 的“子格式串”。这使语法保持 LL(1) 的简单状态机，而不是递归的任意表达式。对字符串宽度与精度的具体含义，见本章后面的“宽度、精度与显示宽度”。</p>
+<h2 id="sec-11-2-heading"><span class="anchor-inline" id="sec-11-2"></span><span class="secnum">11.2</span>三种参数引用方式</h2>
+<p><strong>自动编号</strong>是最常用的形式。解析器维护一个从 0 开始的计数器，每遇到一个没有参数引用的替换字段就取当前值并加一。<code>{:{}}</code> 中省略的参数引用也算自动字段，所以一个用于宽度的 <code>{}</code> 会消耗编号。手动编号 <code>{2}</code> 按下标直接取参。之前已经讨论过，自动与显式数字编号不能混用；<code>&quot;{} {0}&quot;</code> 与 <code>&quot;{0} {}&quot;</code> 都会报告 <code>cannot switch</code> 一类的错误。前导零也不是合法写法：<code>{01}</code> 被解析为非法格式串，只有 <code>{0}</code> 是下标 0。</p>
+<p><strong>命名引用</strong>通过 <code>fmt::arg(&quot;name&quot;, value)</code> 或 <code>using namespace fmt::literals; &quot;name&quot;_a = value</code> 提供。</p>
+<p><strong>动态</strong>命名（<code>fmt::arg</code>）在运行期把名字存在一个 <code>named_arg</code> 对象里，名字是 <code>const char*</code>，可以来自运行期字符串；<strong>静态</strong>命名（<code>_a</code>）把名字放进 <code>static_named_arg</code> 的模板参数，类型里就含有名字，因此 <code>format_string</code> 的检查器可以在编译期核对拼写。</p>
+<p>两种命名参数在参数存储里都会排在最前面，具体布局在下一章展开。</p>
+<p>自动字段与命名字段可以按“自动在前、命名在后”的顺序出现，例如 <code>fmt::format(&quot;{} {name}&quot;, 42, fmt::arg(&quot;name&quot;, &quot;fmt&quot;))</code>。一旦出现命名引用，自动编号的计数器就无法再使用；后续若再出现 <code>{}</code>，运行期会报 <code>cannot switch from manual to automatic argument indexing</code>。对纯动态名字的格式串，编译期检查器可能因为不知道名字而把该字段当作未知类型跳过，错误要等到运行期才暴露；这是编译期检查无法取代运行期检查的一处具体例子。</p>
+<h2 id="sec-11-3-heading"><span class="anchor-inline" id="sec-11-3"></span><span class="secnum">11.3</span>格式说明符的语法与状态</h2>
+<p>通用 <code>format_spec</code> 的形式是：</p>
+<figure class="listing language-text"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 11-2</span><span class="listing-caption">格式说明符的各个位置</span><span class="listing-file">fmt/doc/syntax.md</span></figcaption><pre tabindex="0"><code>format_spec ::= [[fill]align][sign]["#"]["0"][width]["." precision]["L"][type]</code></pre></div><pre class="listing-rest" tabindex="0"><code>fill        ::= 一个不是 "{" 或 "}" 的字符
+align       ::= "&lt;" | "&gt;" | "^"
+sign        ::= "+" | "-" | " "
+width       ::= integer | "{" [arg_id] "}"
+precision   ::= integer | "{" [arg_id] "}"
+type        ::= "a" | "A" | "b" | "B" | "c" | "d" | "e" | "E" | "f" | "F"
+              | "g" | "G" | "o" | "p" | "s" | "x" | "X" | "?"
+</code></pre></figure>
+<p>这串可选项不是随意排列的。<code>parse_format_specs</code> 用变量 <code>state</code> 记录当前解析到哪一段，顺序是：</p>
+<figure class="listing language-text"><figcaption class="listing-head"><span class="listing-label">代码 11-3</span><span class="listing-caption">解析状态只能向前</span><span class="listing-file">fmt/base.h:1440</span></figcaption><pre tabindex="0"><code>enum class state { start, align, sign, hash, zero, width, precision, locale };
+</code></pre></figure>
+<p>每读到一个选项，<code>enter_state</code> 就要求新状态严格晚于当前状态，否则报 <code>invalid format specifier</code>。因此 <code>{:08x}</code> 合法，<code>{:x08}</code> 不合法（<code>x</code> 已经结束说明符，后面的字符会被当作多余文本），<code>{:#08x}</code> 合法，<code>{:.2f}</code> 合法，<code>{:f2}</code> 不合法。这个约束让解析器不必做回溯，也避免同一符号在不同位置产生歧义。<code>type</code> 出现在末尾；一旦读到它，函数立即返回，后面的字符必须是 <code>}</code>。</p>
+<p>第一个字符的识别有一个小技巧。<code>&lt;</code>、<code>&gt;</code>、<code>^</code> 单独出现是对齐符号；如果某个其它字符紧跟着这三个之一，则前者是填充字符，后者是对齐。</p>
+<p>因此 <code>{:*&gt;8}</code> 的 <code>*</code> 是填充，<code>&gt;</code> 是右对齐；<code>{:*&lt;8}</code>、<code>{:*^8}</code> 同理。</p>
+<p>如果字符后面没有对齐符号，它就按普通说明符解析，多数情况下会在后面报错，或者被解释成 <code>type</code>（如 <code>x</code>）。</p>
+<p>填充可以是一个 Unicode 码点的 UTF-8 编码；源码里 <code>code_point_length</code> 负责数出当前码点占几个字节，<code>basic_specs::max_fill_size</code> 设为 4 个代码单元，刚好容纳一个 UTF-8 码点。</p>
+<p><code>0</code> 是数值零填充，不是宽度的一部分。它必须在符号、<code>#</code> 之后、宽度之前出现。当它被接受时，如果还没有显式对齐，解析器会把对齐设为 <code>numeric</code>，填充设为 <code>'0'</code>；如果已经写了 <code>&lt;</code>、<code>&gt;</code> 或 <code>^</code>，这个 <code>0</code> 会被消费，但不改变对齐。</p>
+<p>源码注释说明这是为了与 <code>std::format</code> 兼容（<code>base.h:1515-1523</code>）。</p>
+<p>实际效果是 <code>{:05}</code> 对 <code>-42</code> 得到 <code>-0042</code>，符号在零之前；而 <code>{:&lt;05}</code> 得到 <code>-42  </code>，显式左对齐压过了零填充。</p>
+<h2 id="sec-11-4-heading"><span class="anchor-inline" id="sec-11-4"></span><span class="secnum">11.4</span>对齐、符号与替代形式</h2>
+<p>对齐有三个效果明确的取值：<code>&lt;</code> 把填充放在值的右边（左对齐），<code>&gt;</code> 放在左边（右对齐），<code>^</code> 两边平均放，填充总数为奇数时多出的一个放在右边。数字默认右对齐，字符串、字符等非数值默认左对齐。宽度是下限，不是截断：值本身比宽度长时原样写出；<code>&lt;</code>、<code>&gt;</code>、<code>^</code> 都不会为了凑宽度切掉字符。</p>
+<p>符号选项控制非负数的前缀。<code>+</code> 在非负数前加 <code>+</code>，<code>-</code> 是默认（只对负数加 <code>-</code>），空格在非负数前放一个空格，用来让正负数列在视觉上对齐。它只对带符号整数与浮点类型开放：解析器的 <code>sign</code> 分支检查 <code>sint_set | float_set</code>，无符号整数写 <code>{:+}</code> 会被当作非法说明符拒绝。对浮点数，<code>-0.0</code> 的负号会被保留。<code>#</code> 的含义随类型变化：</p>
+<ul>
+<li>整数：在二、八、十六进制前加 <code>0b</code>/<code>0B</code>、<code>0</code> 或 <code>0x</code>/<code>0X</code>。八进制的 <code>0</code> 若已经出现在数字里则不重复加，源码对此有专门判断。</li>
+<li>浮点数：强制出现小数点；在 <code>g</code>/<code>G</code> 下还保留尾随零，不让有效数字末尾被修剪。</li>
+<li>整数中的零本身是否算作前缀的一部分要按对应进制看；宽度与精度会把前缀计入总宽度，因此 <code>{:#06x}</code> 对 254 得到 <code>0x00fe</code>。</li>
+</ul>
+<p><code>L</code> 是 locale 标志。它只对算术类型有效：对字符串或指针写 <code>{:L}</code> 会在解析时被拒绝。使用 <code>fmt::format(loc, &quot;{:L}&quot;, n)</code> 或让 locale 通过上下文传入，才会真正读取分组与小数点；缺省时使用 <code>locale_ref</code> 的默认 <code>std::locale</code>（即调用时的全局 locale）。大多数程序应该保持默认的“无 locale”输出；只有面向用户的数字才需要显式传入 locale，并考虑数字分组的可移植性。</p>
+<h2 id="sec-11-5-heading"><span class="anchor-inline" id="sec-11-5"></span><span class="secnum">11.5</span>宽度、精度与显示宽度</h2>
+<p>宽度字段是一个非负整数，或者是嵌套参数引用。固定数字由 <code>parse_nonnegative_int</code> 读取，读出的值如果超过 <code>int</code> 可表示范围会报告 <code>number is too big</code>。动态宽度在解析阶段只记录参数下标或名字，真正的数值在运行期通过 <code>handle_dynamic_spec</code> 读取。它要求实参为整数；负数会被视为超出范围（<code>~0ull</code>），不能用负宽度来反向对齐；超过 <code>int</code> 最大值的参数也会报 <code>width/precision is out of range</code>。</p>
+<p>精度以 <code>.</code> 开头，后面跟数字或嵌套参数，只允许用于浮点、字符串、C 字符串；整数、字符、布尔与指针用精度会被解析器拒绝。对 <code>e/E/f/F/a/A</code>，精度是小数点后的位数；对 <code>g/G</code>，精度是有效数字位数（省略时按 6 处理）；对 <code>a/A</code>，精度是十六进制有效数的小数位数，省略时会给出能往返的最少数字；对字符串，精度限制复制多少显示单位。</p>
+<p>这里要以 12.2.1 的代码为准，而不是只读文档：“窄字符字符串的精度按估计的显示宽度（estimated display width）截断”。源码 <code>format.h:2196-2276</code> 的 <code>write</code> 对每个码点调用 <code>display_width_of(cp)</code>：东亚宽字符与部分 emoji 通常算 2 列，ASCII 算 1 列，零宽组合字符另算。达到精度上限后，一个字符要么完整写入，要么完全不写，不会把一个多字节码点切成半个。因此：</p>
+<figure class="listing language-cpp"><div class="listing-keep"><figcaption class="listing-head"><span class="listing-label">代码 11-4</span><span class="listing-caption">宽度与精度按显示列数计算（实测 12.2.1）</span><span class="listing-file">unicode-width.cpp</span></figcaption><pre tabindex="0"><code><span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:6}"</span><span class="p">,</span><span class="w"> </span><span class="s">"中文"</span><span class="p">);</span><span class="w">      </span><span class="c1">// "中文  "（2 个字符占 4 列，再加 2 个空格）</span></code></pre></div><pre class="listing-rest" tabindex="0"><code><span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:.3}"</span><span class="p">,</span><span class="w"> </span><span class="s">"中文"</span><span class="p">);</span><span class="w">     </span><span class="c1">// "中"（写不下第二个宽度为 2 的“文”）</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:.4}"</span><span class="p">,</span><span class="w"> </span><span class="s">"🐱🐱🐱"</span><span class="p">);</span><span class="w">  </span><span class="c1">// "🐱🐱"（每个 emoji 估计为 2 列）</span>
+<span class="n">fmt</span><span class="o">::</span><span class="n">format</span><span class="p">(</span><span class="s">"{:.4}"</span><span class="p">,</span><span class="w"> </span><span class="s">"中文ab"</span><span class="p">);</span><span class="w">   </span><span class="o">//</span><span class="w"> </span><span class="s">"中文"</span>
+</code></pre></figure>
+<p>官方 <code>syntax.md</code> 的精度表里仍能看到 “code points” 这样的旧措辞。12.0 的变更记录明确写了“switched to using estimated display width in precision”，源码也支持这一说法；本书采用代码行为。宽字符版本的 <code>write</code>（<code>Char</code> 不是 <code>char</code> 时）仍以 <code>Char</code> 代码单元计数，这是一个实现上的差异，不要把它跨字符宽度直接外推。</p>
+<p><code>{:?}</code> 是调试表示。对字符，它加单引号并转义；对字符串，它加双引号，把制表符、换行、引号、反斜线等转成可见转义；可打印的非 ASCII 字符会保留原样（例如 <code>&quot;中文&quot;</code> 仍输出 <code>&quot;中文&quot;</code>，而不是 <code>&quot;\u4e2d...&quot;</code>），无效的 UTF-8 序列或控制字符会被转义为 <code>\xNN</code> 一类的形式。<code>?</code> 的宽度与精度同样按显示宽度处理，外层引号也占宽度；源码里对开引号与闭引号是否计入 <code>display_width_limit</code> 有专门的计数，因而不是简单地把内部字符串的长度加 2。</p>
+<h2 id="sec-11-6-heading"><span class="anchor-inline" id="sec-11-6"></span><span class="secnum">11.6</span>呈现类型的分工</h2>
+<p>类型字符分属不同的参数类别，解析器用集合来检查组合是否合法。下表是常用的对应关系（省略了 <code>L</code> 等只改变数值解析的选项）：</p>
+<table>
+<thead>
+<tr>
+<th>类型字符</th>
+<th>适用实参</th>
+<th>输出含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>d</code></td>
+<td>整型、字符、布尔</td>
+<td>十进制整数；字符按其码值</td>
+</tr>
+<tr>
+<td><code>b</code> / <code>B</code></td>
+<td>整型、字符、布尔</td>
+<td>二进制，小写/大写前缀</td>
+</tr>
+<tr>
+<td><code>o</code></td>
+<td>整型、字符、布尔</td>
+<td>八进制</td>
+</tr>
+<tr>
+<td><code>x</code> / <code>X</code></td>
+<td>整型、字符、布尔</td>
+<td>十六进制，小写/大写</td>
+</tr>
+<tr>
+<td><code>c</code></td>
+<td>整型（非布尔）</td>
+<td>按值转成字符</td>
+</tr>
+<tr>
+<td><code>s</code></td>
+<td>字符串、C 字符串、布尔</td>
+<td>文本；布尔输出 <code>true</code>/<code>false</code></td>
+</tr>
+<tr>
+<td><code>?</code></td>
+<td>字符、字符串、C 字符串</td>
+<td>调试形式，带引号与转义</td>
+</tr>
+<tr>
+<td><code>e/E</code>、<code>f/F</code></td>
+<td>浮点</td>
+<td>科学计数、定点；大写变体改变 <code>e</code>/<code>inf</code>/<code>nan</code> 的大小写</td>
+</tr>
+<tr>
+<td><code>g/G</code></td>
+<td>浮点</td>
+<td>通用形式，按有效数字选择定点或科学计数，并去除多余尾零</td>
+</tr>
+<tr>
+<td><code>a/A</code></td>
+<td>浮点</td>
+<td>十六进制有效数与 <code>p</code> 指数</td>
+</tr>
+<tr>
+<td><code>p</code></td>
+<td><code>void*</code>、<code>const void*</code>、空指针、C 字符串</td>
+<td>指针地址，<code>0x</code> 前缀</td>
+</tr>
+</tbody>
+</table>
+<p>没有显式类型时，整型默认 <code>d</code>，字符默认 <code>c</code>，浮点默认“最短往返表示”，字符串默认 <code>s</code>，布尔默认 <code>s</code>，指针默认 <code>p</code>。</p>
+<p>最短往返与 <code>g</code> 不同：<code>fmt::format(&quot;{}&quot;, 1.0)</code> 输出 <code>1</code>，并不固定输出 <code>1.00000</code>；它保证把输出再解析回同一种浮点类型时得到相同的位模式。</p>
+<p><code>g</code> 的默认精度是 6，且会按规则切到科学计数：<code>fmt::format(&quot;{:g}&quot;, 1234567.0)</code> 得到 <code>1.23457e+06</code>，而 <code>{}</code> 得到 <code>1234567</code>。</p>
+<p>十六进制浮点有一处容易照文档写错的地方。12.2.1 的 <code>format_hexfloat</code> 总是先写 <code>0x</code> 或 <code>0X</code>，再写有效数与 <code>p</code> 指数；<code>#</code> 只控制小数点是否强制出现（例如 <code>{:#a}</code> 对 <code>1.0</code> 得到 <code>0x1.p+0</code>，而 <code>{:a}</code> 得到 <code>0x1p+0</code>）。</p>
+<p>官方语法文档里“<code>#</code> 添加 <code>0x</code> 前缀”的说明在这一点上与源码不符，照着它写测试会得到相反的结果。</p>
+<p>实参为 <code>1.5</code> 时，两者都得到 <code>0x1.8p+0</code>，因为此时小数点已经出现。</p>
+<h2 id="sec-11-7-heading"><span class="anchor-inline" id="sec-11-7"></span><span class="secnum">11.7</span>解析器里的类型检查</h2>
+<p>解析说明符时，<code>arg_type</code> 来自实参在进入格式化之前的映射类型（整数、无符号、浮点、布尔、字符、字符串、C 字符串、指针、自定义）。每个呈现类型携带一个允许的类型集合，<code>parse_presentation_type(pres_type, set)</code> 会检查 <code>in(arg_type, set)</code>，否则在常量求值或运行期中报 <code>invalid format specifier</code>。这就是 <code>fmt::format(&quot;{:d}&quot;, &quot;x&quot;)</code> 与 <code>fmt::format(&quot;{:s}&quot;, 42)</code> 在编译期就被发现的直接原因。</p>
+<p>说明符之间也有互相依赖。当字符按字符形式输出（类型为 <code>none</code>、<code>c</code> 或 <code>?</code>）时，<code>check_char_specs</code> 会拒绝符号、<code>#</code> 与数值对齐；但写成 <code>{:#x}</code>、<code>{:#d}</code> 等时字符按整数走，<code>#</code> 合法。</p>
+<p>对布尔使用 <code>c</code> 会被显式拒绝；<code>0</code> 与 <code>#</code>、<code>L</code> 只对算术类型开放；<code>?</code> 对 <code>char</code>、字符串与 C 字符串开放。</p>
+<p>某些检查发生在说明符解析阶段，某些推迟到 writer 对具体值的处理（例如 <code>nan</code>/<code>inf</code> 不接受 <code>#</code> 的某些组合时如何处理）。</p>
+<p>错误越早被拒绝，诊断越靠近调用点；但解析器并不知道实参的值，只能做类型层面的判断。</p>
+<p><code>parse_format_specs</code> 的返回值是说明符结束的位置，通常指向 <code>}</code>。<code>format_handler</code> 之后会检查那里确实是 <code>}</code>，否则报 <code>unknown format specifier</code>。<code>parse_format_specs</code> 本身在运行期与编译期共用，类型集合与状态顺序完全相同；不同之处在于，运行期会先把动态宽度与精度解析成值，而编译期只检查其参数是否为整数。</p>
+<aside class="callout callout-source"><div class="callout-head"><span class="callout-kind">source<span class="callout-dot">·</span>源码坐标</span><span class="callout-title">这一章的源码入口
+<code>base.h:1320-1578</code>：<code>parse_arg_id</code>、<code>parse_dynamic_spec</code>、<code>parse_format_specs</code>；<code>base.h:1590-1640</code>：扫描替换字段；<code>format.h:2196-2310</code>：字符串 writer 与显示宽度；<code>format.h:3071-3155</code>：hexfloat。运行期输出里，<code>format_handler</code> 在 <code>format.h:3790-3837</code>。</span></div><div class="callout-body"></div></aside>
+<h2 id="sec-11-u8-heading" class="unnumbered"><span class="anchor-inline" id="sec-11-u8"></span>本章小结</h2>
+<p>格式串语法由替换字段与说明符两层组成：前者回答“用哪个参数”，后者回答“写成什么样”。解析器用严格递增的状态顺序处理填充、对齐、符号、<code>#</code>、<code>0</code>、宽度、精度、locale 与类型，并在每一步按实参的映射类别检查合法性；动态宽度与精度把参数引用嵌入说明符，自动编号会一并计数。宽度是下限，精度在窄字符字符串上按估计显示宽度截断，浮点与整数的类型规则各有细节。掌握这些规则之后，再看 <code>format_handler</code> 的运行时流程，就只是看它如何执行这些判断。</p>
+<h2 id="sec-11-u9-heading" class="unnumbered"><span class="anchor-inline" id="sec-11-u9"></span>思考与练习</h2>
+<ol>
+<li>不运行代码，先写出 <code>fmt::format(&quot;{:*^8}&quot;, &quot;fmt&quot;)</code>、<code>fmt::format(&quot;{:0&gt;5}&quot;, -42)</code>、<code>fmt::format(&quot;{:#06x}&quot;, 254)</code>、<code>fmt::format(&quot;{:&lt;05}&quot;, -42)</code> 的结果，再实际编译验证。哪一条涉及“零填充被忽略”的规则？</li>
+<li>解释为什么 <code>fmt::format(&quot;{:{}d}&quot;, 42)</code> 后还能再写一个 <code>{}</code> 时，第二个 <code>{}</code> 取的是第几个实参。把宽度自己的编号算进去后，写出完整下标。</li>
+<li>用 <code>fmt::format</code> 测试 <code>&quot;{:.4}&quot;</code> 对 <code>&quot;a中b文&quot;</code> 的输出，并解释为什么输出不是 4 个码点，也不一定是 4 个字节。</li>
+<li>查 <code>format.h:3071-3155</code>，说明 <code>{:#a}</code> 与 <code>{:a}</code> 对 <code>1.0</code>、<code>1.5</code>、<code>0.0</code> 的输出为何不同。官方 syntax 文档的哪一句与源码不符？</li>
+<li>写一个函数，用 <code>fmt::formatted_size</code> 判断一个字符串在宽度 <code>w</code>、精度 <code>p</code> 下的输出长度，但不要真正保留输出。对包含 emoji 与组合字符的字符串，<code>formatted_size</code> 与 <code>std::string::size()</code> 的关系是什么？</li>
+</ol>
+</div></article>

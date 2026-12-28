@@ -1,9 +1,19 @@
+/* Web reading edition — generated from the book stylesheet by book/build_reader.py.
+   @font-face rules and author @media screen/print page-layout rules are omitted;
+   the screen frame is supplied by reader/reader.css, outside Paged.js. */
+
 /* {fmt} Explained — print-first book stylesheet.
    Page: 176 mm × 250 mm.  Body: LXGW WenKai Mono.  Code/labels: JetBrains Mono. */
 
-/* GitHub Pages reading edition: the embedded fonts are distributed in release 1e.
-   The web stylesheet omits @font-face rules and uses the system monospace fallback
-   so pages do not wait for ~80 MB of font downloads before Paged.js can start. */
+
+
+
+
+
+
+
+
+
 
 :root {
   --paper: #fffdf8;
@@ -23,9 +33,9 @@
   --gold-soft: #f5eedc;
   --plum: #694268;
   --plum-soft: #f1e8ef;
-  --font-body: "WenKai Mono", "JetBrains Mono", monospace;
-  --font-code: "JetBrains Mono", "WenKai Mono", monospace;
-  --font-display: "WenKai Mono", "JetBrains Mono", monospace;
+  --font-body: "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", monospace;
+  --font-code: "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", monospace;
+  --font-display: "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", monospace;
 }
 
 /* --------------------------------------------------------------------------
@@ -156,31 +166,9 @@ body {
 .pagedjs_page.pagedjs_cover_page { background: #141919 !important; }
 .pagedjs_page.pagedjs_part_page { background: #171b1c !important; }
 
-@media screen {
-  .pagedjs_pages {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 9mm;
-    padding: 10mm 0 16mm;
-  }
-  .pagedjs_page {
-    flex: none;
-    box-shadow: 0 2.4mm 9mm rgba(0, 0, 0, 0.34);
-  }
-}
 
-@media print {
-  html, body { background: #fff !important; }
-  .pagedjs_pages { display: block !important; padding: 0 !important; margin: 0 !important; gap: 0 !important; }
-  .pagedjs_page {
-    margin: 0 !important;
-    box-shadow: none !important;
-    break-after: page;
-    page-break-after: always;
-  }
-  .pagedjs_page:last-child { break-after: auto; page-break-after: auto; }
-}
+
+
 
 .front-matter {
   page: front;
@@ -1784,3 +1772,6 @@ figure.listing > pre.listing-rest {
   break-before: page;
   page-break-before: always;
 }
+
+/* Web-only fallback-font safety: keep paragraphs intact.  This removes the inline-heavy paragraph fragmentation path that can trigger Paged.js 0.5.0's splitFrom exception. */
+p { break-inside: avoid; page-break-inside: avoid; }

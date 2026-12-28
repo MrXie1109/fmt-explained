@@ -1,0 +1,152 @@
+<article class="chapter" data-chapter="ch-26" data-part="part-3"><span class="anchor" id="ch-26"></span><header class="chapter-opener"><div class="chapter-bar"><span class="chapter-bar-line"></span><span class="chapter-part-label">PART III / CHAPTER 26</span></div><div class="chapter-number" aria-hidden="true">26</div><div class="chapter-heading"><div class="chapter-kicker">Chapter 26</div><h1 class="chapter-title"><span class="title-text">Floating Point: Borrowing std::to_chars</span></h1><p class="chapter-deck">Do not rewrite Dragonbox. Use the standard library for shortest representation, fixed, scientific, and hexadecimal floating point first.</p></div><div class="objectives"><div class="objectives-label">Chapter objectives <span>OBJECTIVES</span></div><ul><li>Understand the shortest, fixed, scientific, and hexadecimal modes of std::to_chars</li><li>Implement precision, special values, signs, and uppercase formats in mini, and compare its output with {fmt}</li><li>State how this small implementation differs from Dragonbox in algorithm, locale, and performance</li></ul></div></header><div class="chapter-body"><p>Chapter 16 went to great lengths to explain Dragonbox and shortest round-trip.</p>
+<p>If mini implemented Dragonbox from scratch, Part III would gain two thousand lines of integer arithmetic and table lookups, and readers would get lost in binary exponents.</p>
+<p>The scaled-down version borrows C++17's <code>std::to_chars</code>: it already handles shortest representations, fixed notation, scientific notation, and hexadecimal floating point, though its formatting semantics do not exactly match {fmt}'s.</p>
+<p>Those differences are patched at mini's writer boundary: classify non-finite values correctly, preserve the original floating-point width, and re-lay out the shortest form using {fmt}'s thresholds.</p>
+<h2 id="sec-26-1-heading"><span class="anchor-inline" id="sec-26-1"></span><span class="secnum">26.1</span>A floating-point value in the union still carries its width</h2>
+<p><code>arg_view</code> has only one <code>long double floating</code> member, but at construction it records the original type with <code>float_rank</code>: 1 for <code>float</code>, 2 for <code>double</code>, 3 for <code>long double</code>.</p>
+<p><code>format_floating(out, value, rank, specs)</code> dispatches the value to the matching <code>format_floating_impl&lt;Real&gt;</code> instantiation according to the rank.</p>
+<p>Why not just treat every value as <code>long double</code> and call <code>to_chars</code>?</p>
+<p>Because the “shortest” in shortest round-trip depends on the precision of the target type: the shortest <code>float</code> representation of <code>0.1f</code> is <code>0.1f</code>, but converting it to <code>long double</code> first and then asking for the shortest decimal yields a long string of extra significant digits, because <code>long double</code> sees the exact binary value after <code>float</code> rounding.</p>
+<p>The rank lets mini store values in a single union while still querying the conversion for the original type.</p>
+<p><code>format_floating_impl&lt;Real&gt;</code> first handles the sign and finiteness checks.</p>
+<p><code>std::signbit(value)</code> recognizes <code>-0.0</code>; <code>std::isnan</code> and <code>std::isinf</code> produce the text <code>nan</code>/<code>inf</code> or their uppercase variants.</p>
+<p>Non-finite values do not go through <code>to_chars</code>, and for width padding they default to <strong>left</strong> alignment — confirmed by comparison tests against {fmt}: <code>fmt::format(&quot;{:10}&quot;, INFINITY)</code> gives <code>inf</code> followed by seven spaces, not leading spaces from right alignment.</p>
+<p><code>format_builtin</code> uses the same <code>append_padded_text</code> for floating-point arguments; the condition is passed into <code>format_floating_impl</code> as <code>numeric_default = !nonfinite</code>.</p>
+<p>mini adds the sign itself. <code>std::to_chars</code> writes <code>-</code> for negative numbers, but we need to keep the sign separate from the digits during zero padding and handle the <code>+</code>/space options uniformly; so mini first takes <code>magnitude = std::fabs(value)</code>, builds <code>sign</code> from <code>signbit</code> and <code>specs.sign</code>, and then converts the magnitude.</p>
+<p>This avoids the bug where zero-padding a negative number puts the minus sign after the zeros, and it is also safe for <code>NaN</code>, because the sign of <code>NaN</code> is not derived from a magnitude comparison.</p>
+<h2 id="sec-26-2-heading"><span class="anchor-inline" id="sec-26-2"></span><span class="secnum">26.2</span>Presentation types</h2>
+<p><code>format_floating_impl</code> branches on <code>format_specs::type</code>:</p>
+<table>
+<thead>
+<tr>
+<th>type</th>
+<th>argument to <code>std::to_chars</code></th>
+<th>notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0, no precision</td>
+<td>no format argument</td>
+<td>shortest representation; then re-laid out by {fmt}'s thresholds</td>
+</tr>
+<tr>
+<td>0, precision given</td>
+<td><code>general</code> + precision</td>
+<td>{fmt}'s type-less form with a precision uses significant digits</td>
+</tr>
+<tr>
+<td><code>f</code> / <code>F</code></td>
+<td><code>fixed</code> + precision</td>
+<td>default precision 6</td>
+</tr>
+<tr>
+<td><code>e</code> / <code>E</code></td>
+<td><code>scientific</code> + precision</td>
+<td>default precision 6</td>
+</tr>
+<tr>
+<td><code>g</code> / <code>G</code></td>
+<td><code>general</code> + precision</td>
+<td>default precision 6; a precision of 0 is treated as 1</td>
+</tr>
+<tr>
+<td><code>a</code> / <code>A</code></td>
+<td><code>hex</code> + optional precision</td>
+<td>prefix <code>0x</code>/<code>0X</code>; uppercase also converts the hex letters and <code>p</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>std::to_chars</code> returns <code>std::to_chars_result{ptr, ec}</code>; mini copies the characters between <code>buf</code> and <code>ptr</code> into <code>body</code>.</p>
+<p>The <code>buf[512]</code> here covers only ordinary precision: <code>{:.1074f}</code> on the smallest subnormal double, or <code>{:f}</code> on the largest <code>long double</code>, make <code>ec == std::errc::value_too_large</code>, which mini reports as <code>&quot;floating-point formatting failed&quot;</code>.</p>
+<p>This is not an out-of-bounds memory access, but it is an undocumented length limit; growing the buffer on demand or using dynamic storage would remove it.</p>
+<p>For negative zero, subnormals, and extreme values, the library's <code>to_chars</code> implementation is responsible for the bit-level work; mini does not verify the results, only checking representative inputs through comparison tests.</p>
+<p>The letter case of the output for <code>e/E</code> and <code>g/G</code> is controlled by the <code>upper</code> flag: <code>to_chars</code> produces lowercase, and mini walks <code>body</code> turning <code>e</code> into <code>E</code> and <code>p</code> into <code>P</code>, and converting the hex letters <code>a..f</code>.</p>
+<p><code>F</code>/<code>G</code> and the other uppercase types do not change the decimal digits themselves; they only affect non-finite values and the uppercase exponent, which matches {fmt}.</p>
+<p>The <code>a/A</code> output of <code>to_chars</code> has no <code>0x</code> prefix, so mini writes <code>0x</code> or <code>0X</code> first and then copies the significand; if a precision is given, it is passed to the hex overload.</p>
+<p>Note that <code>#</code> for hexadecimal floating point is unreachable in mini because the parser rejects it, which is one capability difference from {fmt}.</p>
+<h2 id="sec-26-3-heading"><span class="anchor-inline" id="sec-26-3"></span><span class="secnum">26.3</span>Re-laying out the shortest representation: why to_chars is not enough</h2>
+<p>libstdc++'s shortest <code>to_chars</code> uses thresholds similar to <code>printf(&quot;%g&quot;)</code>: <code>1e-4</code> is written as <code>1e-04</code>, and <code>1e15</code> is written as <code>1e+15</code>.</p>
+<p>{fmt}'s default <code>{}</code> is not <code>%g</code>: it uses <code>use_fixed(exp, exp_upper)</code>, choosing fixed notation when the decimal exponent <code>exp</code> lies in <code>[-4, exp_upper)</code>, with <code>exp_upper = min(16, digits10+1)</code>; for <code>double</code> that is 16, so <code>1e15</code> is written as <code>1000000000000000</code> and only <code>1e16</code> becomes <code>1e+16</code>.</p>
+<p>mini cannot hand out the raw <code>to_chars</code> result directly; these two small-looking differences would be caught immediately by the differential tests.</p>
+<p><code>normalize_shortest(raw, exp_upper)</code> does plain text re-layout: it splits <code>raw</code> into a mantissa and an optional exponent; writes the mantissa as a digit string and records the position of the decimal point; strips leading and trailing zeros; and computes the exponent <code>E</code> of the first significant digit.</p>
+<p>If <code>-4 &lt;= E &lt; exp_upper</code>, it reinserts the decimal point or pads with zeros in fixed notation; otherwise it writes <code>d.ddde±xx</code> with an exponent of at least two digits.</p>
+<p>For example:</p>
+<table>
+<thead>
+<tr>
+<th>raw string from <code>to_chars</code></th>
+<th>digits and exponent</th>
+<th>chosen form</th>
+<th>output</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>&quot;1e-04&quot;</code></td>
+<td><code>digits &quot;1&quot;, E = -4</code></td>
+<td>fixed</td>
+<td><code>0.0001</code></td>
+</tr>
+<tr>
+<td><code>&quot;1e+15&quot;</code></td>
+<td><code>digits &quot;1&quot;, E = 15</code></td>
+<td>fixed</td>
+<td><code>1000000000000000</code></td>
+</tr>
+<tr>
+<td><code>&quot;0.1&quot;</code></td>
+<td><code>digits &quot;1&quot;, E = -1</code></td>
+<td>fixed</td>
+<td><code>0.1</code></td>
+</tr>
+<tr>
+<td><code>&quot;1.23e+20&quot;</code></td>
+<td><code>digits &quot;123&quot;, E = 20</code></td>
+<td>scientific</td>
+<td><code>1.23e+20</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>exp_upper</code> is computed as <code>std::numeric_limits&lt;Real&gt;::digits10 + 1</code> and then capped at 16, matching {fmt}'s <code>exp_upper&lt;T&gt;()</code>.</p>
+<p>For <code>float</code>, digits10 is 6 and upper is 7; so <code>1e6</code> as a <code>float</code> is written in fixed notation, and <code>1e7</code> uses scientific notation.</p>
+<p>This is the same as {fmt}'s <code>use_fixed</code>. For subnormals with very large exponents, the <code>to_chars</code> string may carry a three-digit exponent, and <code>std::to_string</code> will not truncate it; <code>normalize_shortest</code> only pads it to two digits and does not drop the third.</p>
+<p>This function works on ASCII text, so it needs no floating-point logic beyond the <code>float_rank</code> from the previous step.</p>
+<p>It computes <code>decimal_pos</code> before trimming trailing zeros from the digits; the exponent <code>E</code> is therefore unaffected by that trimming, and the value is preserved (for example, <code>raw = &quot;1.2300&quot;</code> normalizes to <code>&quot;1.23&quot;</code>).</p>
+<p>For <code>raw = &quot;0&quot;</code> it returns <code>&quot;0&quot;</code> directly, with the sign added by the outer layer.</p>
+<p><code>normalize_shortest</code> does not handle <code>nan</code>/<code>inf</code>, because they are intercepted in an earlier branch.</p>
+<h2 id="sec-26-4-heading"><span class="anchor-inline" id="sec-26-4"></span><span class="secnum">26.4</span>Precision, defaults, and uppercase</h2>
+<p>The default precision for <code>e/E</code> and <code>f/F</code> is 6: <code>fmt::format(&quot;{:f}&quot;, 1.0)</code> gives <code>1.000000</code> (the test is not using the shortest <code>1</code> of <code>{}</code>).</p>
+<p><code>g/G</code> also defaults to 6 when precision is omitted; if you explicitly write <code>{:.0g}</code>, mini changes it to 1 before calling <code>general</code>, matching C's <code>%g</code> and {fmt}.</p>
+<p>With <code>no type</code> but with a precision, mini treats it as <code>general</code> (<code>{:.3}</code> on 1.2345 gives <code>1.23</code>); it keeps <code>-1</code> in <code>format_specs.precision</code> to mean no precision given; <code>format_floating_impl</code> uses <code>precision = specs.precision</code> and fills in the default within each branch, rather than modifying <code>specs</code> where other writers would see it.</p>
+<p>The meaning of <code>precision</code> for <code>std::to_chars</code> is broadly the same as in {fmt}, but the rounding method is up to the standard-library implementation; the C++ standard requires the shortest/fixed/scientific/general results to round-trip or to round to nearest, and mainstream standard libraries follow this.</p>
+<p>The <code>to_chars</code> precision overload for <code>hex</code> was not fully implemented by all older libstdc++ versions in C++17, which is one reason mini requires a reasonably new compiler.</p>
+<p>The comparison tests list <code>{:a}</code>, <code>{:A}</code>, <code>{:.3a}</code>, and <code>{:a}</code> on 1.5 and similar cases; they pass on GCC 15.2, and older compilers should be treated as unverified.</p>
+<p><code>upper</code> also needs handling for non-finite values: <code>fmt::format(&quot;{:F}&quot;, inf)</code> gives <code>INF</code>, <code>fmt::format(&quot;{:G}&quot;, nan)</code> gives <code>NAN</code>, while <code>{}</code> gives <code>inf</code>/<code>nan</code>.</p>
+<p>mini chooses according to <code>upper</code> when generating <code>body</code>; without a type <code>upper=false</code>.</p>
+<p>The minus sign in <code>-inf</code> comes from <code>signbit</code>; the sign bit of NaN may differ between standard-library implementations, and mini uses <code>std::signbit</code> consistently with {fmt}.</p>
+<h2 id="sec-26-5-heading"><span class="anchor-inline" id="sec-26-5"></span><span class="secnum">26.5</span>How this compares with Dragonbox</h2>
+<p>The quality of mini's floating-point conversion depends on the <code>std::to_chars</code> implementation:</p>
+<ul>
+<li>the correctness, correct rounding, and speed of the shortest representation are guaranteed by the standard library; mini does not prove these properties itself;</li>
+<li>{fmt}'s Dragonbox lookup-table cache and <code>FMT_USE_FULL_CACHE_DRAGONBOX</code> do not exist in mini;</li>
+<li>mini's <code>long double</code> goes through libstdc++'s <code>to_chars</code> overload, so its performance and output are not necessarily the same as {fmt}'s wide-type fallback;</li>
+<li>locale grouping, <code>L</code>, and decimal-point localization are all unsupported; <code>#</code> for floating point is rejected by the parser;</li>
+<li><code>std::to_chars</code> is unavailable in constant evaluation (current standard-library implementations are usually not <code>constexpr</code>), so mini's floating-point writer cannot run in <code>consteval</code>; a <code>_mcf</code> plan is only replayed at run time and does not generate floating-point strings at compile time.</li>
+</ul>
+<p>These gaps reduce mini's floating-point code to a few dozen lines of core logic, instead of the hundreds of lines of bit manipulation and tables in {fmt}.</p>
+<p>Of the 91 items in the comparison tests, all cases involving double/float defaults, width, precision, special values, and hexadecimal forms agree; this shows that “borrow the standard library + patch the semantic boundaries” is enough to support a teaching implementation.</p>
+<p>To really understand the algorithms of Chapter 16, you still need to go back to {fmt}'s <code>dragonbox::to_decimal</code> and <code>format_float</code>.</p>
+<h2 id="sec-26-u6-heading" class="unnumbered"><span class="anchor-inline" id="sec-26-u6"></span>Summary</h2>
+<p>mini's floating-point writer uses <code>float_rank</code> to preserve the original floating-point width, uses <code>std::to_chars</code> for shortest, fixed, scientific, general, and hex conversions, and adds the sign, uppercase handling, width, and zero padding itself.</p>
+<p><code>normalize_shortest</code> corrects the difference between <code>to_chars</code> and {fmt} in the type-less threshold for the default shortest representation; non-finite values and uppercase rules are handled by branches.</p>
+<p>It does not support floating-point <code>#</code>, locales, or compile-time floating-point conversion, and the correctness and speed of conversion depend on the standard-library implementation.</p>
+<h2 id="sec-26-u7-heading" class="unnumbered"><span class="anchor-inline" id="sec-26-u7"></span>Exercises</h2>
+<ol>
+<li>Call both the default shortest overload of <code>std::to_chars</code> and mini's <code>format(&quot;{}&quot;, x)</code> for <code>1e-4</code>, <code>1e-5</code>, <code>1e15</code>, and <code>1e16</code>, and list the raw and re-laid-out results. Which branch of <code>normalize_shortest</code> handles each of the four values?</li>
+<li>Change the assignment of <code>float_rank</code> so that all <code>float</code> values are also processed at <code>double</code> precision. Compare the output of <code>mini::format(&quot;{}&quot;, 3.14159f)</code> before and after; why would it differ from the {fmt} result?</li>
+<li>Why is <code>mini::format(&quot;{:10}&quot;, inf)</code> left-aligned? Change it to right alignment in <code>format_floating_impl</code>, then see which comparison test fails; use that to confirm {fmt}'s rule.</li>
+<li>Work through <code>normalize_shortest</code> by hand for <code>raw = &quot;1.2300&quot;</code>, <code>raw = &quot;1e-340&quot;</code>, and <code>raw = &quot;0.0000&quot;</code>. Does the last one ever appear in real <code>to_chars</code> output? Why or why not?</li>
+<li>Try to implement the <code>#</code> semantics for <code>g</code>, or explain why it is hard to do with only the <code>general</code> overload of <code>std::to_chars</code>. How would you design a test to compare the trailing zeros of <code>{:#g}</code> and <code>{:g}</code>?</li>
+</ol>
+</div></article>
