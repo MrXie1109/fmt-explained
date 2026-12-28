@@ -1972,9 +1972,8 @@ figure.listing > pre.listing-rest {
   text-transform: uppercase;
   color: #a48d78;
 }
-.backcover-list { gap: 0; counter-reset: bc-item; }
+.backcover-list { gap: 0; }
 .backcover-list li {
-  counter-increment: bc-item;
   margin: 0;
   padding: 2.7mm 0 2.7mm 8.2mm;
   border-top: 0.4pt solid rgba(240, 218, 191, 0.14);
@@ -1984,7 +1983,7 @@ figure.listing > pre.listing-rest {
 .backcover-list li:first-child { border-top: 0; padding-top: 1.2mm; }
 .backcover-list li:last-child { padding-bottom: 0; }
 .backcover-list li::before {
-  content: counter(bc-item, decimal-leading-zero);
+  content: "01";
   left: 0;
   top: 2.9mm;
   font-family: var(--font-code);
@@ -1994,6 +1993,9 @@ figure.listing > pre.listing-rest {
   color: #dc8058;
 }
 .backcover-list li:first-child::before { top: 1.5mm; }
+.backcover-list li:nth-child(2)::before { content: "02"; }
+.backcover-list li:nth-child(3)::before { content: "03"; }
+.backcover-list li:nth-child(4)::before { content: "04"; }
 
 .backcover-stats {
   display: flex;
